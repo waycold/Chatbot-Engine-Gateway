@@ -1,6 +1,6 @@
 """Integration and Contract tests for Chat Endpoints (Standard POST and SSE Streaming)."""
 import json
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import APIRouter, FastAPI, HTTPException, status
@@ -8,9 +8,63 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 import httpx
 from app.agents.dispatcher import AgentDispatcher
-from app.core.security import verify_internal_api_secret
+from app.api.v1 import chat as chat_module
+from app.core.config import settings
+from app.core.rate_limit import reset_rate_limiter
 from app.schemas.payload import ChatRequest, ChatResponse
+from app.services.llm_client import LLMRateLimitError, LLMServiceError, LLMTimeoutError
 from tests.test_agents import MockEcommerceAgent, MockPortfolioAgent
+
+CHAT_URL = f"{settings.API_V1_STR}/chat"
+
+
+# ==============================================================================
+# Rate limiter isolation for tests that hit the REAL `app.api.v1.chat` router
+# ==============================================================================
+# `app.core.rate_limit.limiter` is a process-wide singleton bound at import time by
+# the `@limiter.limit(...)` decorators on the real POST /chat and /chat/stream
+# endpoints below, so a fresh `app`/`sync_client` fixture per test does NOT get a
+# fresh limiter. These two autouse fixtures are harmless for the rest of this file
+# (whose tests exercise the local fake router mounted under /api/v1/test-chat/chat,
+# which carries no rate-limit decorator at all) and mandatory for any test that hits
+# the real endpoint more than a couple of times across the whole suite -- see
+# `tests/test_chat_security.py`'s module docstring for the full rationale.
+@pytest.fixture(autouse=True)
+def _isolated_rate_limiter_state() -> Any:
+    reset_rate_limiter()
+    yield
+    reset_rate_limiter()
+
+
+@pytest.fixture(autouse=True)
+def _generous_rate_limits_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "RATE_LIMIT_CHAT_PER_MINUTE", 100_000)
+    monkeypatch.setattr(settings, "RATE_LIMIT_CHAT_PER_MINUTE_PER_IP", 100_000)
+
+
+class _ErroringDispatcher:
+    """Dispatcher double whose `dispatch`/`dispatch_stream` raise a canned exception.
+
+    Used to prove the REAL `app.api.v1.chat` router's own exception-to-status
+    mapping (lines ~111-141 of that module) actually maps genuine
+    `LLMRateLimitError` / `LLMTimeoutError` / `LLMServiceError` instances to the
+    correct HTTP status codes -- as opposed to a fake router that raises the target
+    `HTTPException` itself, which would exercise nothing but the test's own setup.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    async def dispatch(self, request: Any) -> Any:
+        raise self._error
+
+    async def dispatch_stream(self, request: Any, event_sink: Any = None) -> Any:
+        raise self._error
+
+
+def install_erroring_dispatcher(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """Points the real chat router at a dispatcher that always raises `error`."""
+    monkeypatch.setattr(chat_module, "get_agent_dispatcher", lambda: _ErroringDispatcher(error))
 
 
 # ==============================================================================
@@ -237,49 +291,59 @@ class TestChatValidationAndErrors:
         )
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
-    @pytest.mark.asyncio
-    async def test_chat_agent_execution_error_500(self, chat_app: FastAPI) -> None:
-        """Verifies that unhandled agent exceptions in non-streaming mode return HTTP 500."""
-        # Attach a router with a failing agent
-        failing_router = APIRouter(prefix="/failing-chat")
-        
-        @failing_router.post("")
-        async def failing_endpoint(request: ChatRequest):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Agent processing internal failure: Out of memory",
-            )
+    def test_chat_agent_execution_error_500(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verifies the REAL `chat_completion` endpoint maps `LLMServiceError` to HTTP 500.
 
-        chat_app.include_router(failing_router, prefix="/api/v1")
+        Exercises `app.api.v1.chat`'s own except-clause wiring via a dispatcher
+        double that raises a genuine `LLMServiceError` -- unlike a fake router that
+        raises the target `HTTPException` itself, which would exercise nothing but
+        the test's own setup and could not catch a broken/removed mapping in the
+        real router.
+        """
+        install_erroring_dispatcher(
+            monkeypatch, LLMServiceError("Agent processing internal failure: Out of memory"),
+        )
 
-        transport = httpx.ASGITransport(app=chat_app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            response = await client.post(
-                "/api/v1/failing-chat",
-                json={"agent_id": "portfolio", "session_id": "s1", "message": "test"},
-            )
-            assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-            assert "internal failure" in response.json()["detail"].lower()
+        response = sync_client.post(
+            CHAT_URL,
+            json={"agent_id": "portfolio", "session_id": "s1", "message": "test"},
+        )
 
-    @pytest.mark.asyncio
-    async def test_chat_rate_limit_error_429(self, chat_app: FastAPI) -> None:
-        """Verifies upstream Rate Limit / Quota Exceeded handling returning HTTP 429."""
-        rate_limited_router = APIRouter(prefix="/rate-limited-chat")
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        assert response.json()["detail"] == "Agent processing internal failure: Out of memory"
 
-        @rate_limited_router.post("")
-        async def rate_limited_endpoint(request: ChatRequest):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Google GenAI Quota Exceeded (429 Resource Exhausted)",
-            )
+    def test_chat_rate_limit_error_429(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verifies the REAL `chat_completion` endpoint maps `LLMRateLimitError` to HTTP 429."""
+        install_erroring_dispatcher(
+            monkeypatch, LLMRateLimitError("Google GenAI Quota Exceeded (429 Resource Exhausted)"),
+        )
 
-        chat_app.include_router(rate_limited_router, prefix="/api/v1")
+        response = sync_client.post(
+            CHAT_URL,
+            json={"agent_id": "portfolio", "session_id": "s1", "message": "test"},
+        )
 
-        transport = httpx.ASGITransport(app=chat_app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            response = await client.post(
-                "/api/v1/rate-limited-chat",
-                json={"agent_id": "portfolio", "session_id": "s1", "message": "test"},
-            )
-            assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
-            assert "Quota Exceeded" in response.json()["detail"]
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert "Quota Exceeded" in response.json()["detail"]
+
+    def test_chat_timeout_error_504(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verifies the REAL `chat_completion` endpoint maps `LLMTimeoutError` to HTTP 504.
+
+        The pre-existing pair of tests this file replaced never exercised this
+        branch (`except LLMTimeoutError` in `app/api/v1/chat.py`) at all.
+        """
+        install_erroring_dispatcher(monkeypatch, LLMTimeoutError("LLM generation timed out."))
+
+        response = sync_client.post(
+            CHAT_URL,
+            json={"agent_id": "portfolio", "session_id": "s1", "message": "test"},
+        )
+
+        assert response.status_code == status.HTTP_504_GATEWAY_TIMEOUT
+        assert response.json()["detail"] == "LLM generation timed out."
