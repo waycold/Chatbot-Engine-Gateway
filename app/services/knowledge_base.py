@@ -8,14 +8,23 @@ from app.core.config import settings
 
 logger = logging.getLogger("ai_gateway.knowledge_base")
 
-DEFAULT_ECOMMERCE_FALLBACK_CONTEXT = """# Información de Negocio y Políticas (Fallback)
+# NOTE: this fallback is a condensed MIRROR of the canonical, "live" policy document
+# at `data/ecommerce_business_context.md` (path from `settings.ECOMMERCE_CONTEXT_PATH`).
+# It fires only when that file is missing/unreadable (see `load_markdown_file` below),
+# so it must never invent a different business reality of its own -- doing so once
+# already caused a real drift (a fabricated "digital delivery, 14-day refund" story
+# that contradicted the real physical-shipping, all-sales-final policy). Any edit to
+# the shipping figures or the refund stance in the real .md file must be mirrored here
+# too; `tests/test_knowledge_base.py` cross-checks both sources on the load-bearing
+# facts specifically so a future one-sided edit fails a test instead of drifting again.
+DEFAULT_ECOMMERCE_FALLBACK_CONTEXT = """# Business Information and Policies (Fallback)
 
-- **Nombre:** AI Solutions & E-Commerce Store
-- **Productos:** Servicios Cloud, Cursos de FastAPI y Microservicios, Módulos LLM y Consultoría de Arquitectura.
-- **Envíos:** Productos digitales con entrega inmediata por email (máx 5 min). Consultorías agendadas vía Calendly.
-- **Garantías:** 14 días corridos de garantía de satisfacción para productos digitales con reembolso del 100%.
-- **Métodos de Pago:** Tarjetas de crédito/débito (Visa, Mastercard, AMEX), Transferencia bancaria (10% de descuento) y Criptomonedas (USDT, BTC).
-- **Atención:** Lunes a Viernes de 09:00 a 18:00 (UTC-3). Contacto: soporte@techcommerce.example.com.
+- **Store Name:** AI Solutions & E-Commerce Store
+- **Products:** Cloud Services, FastAPI and Microservices Courses, LLM Modules, and Architecture Consulting.
+- **Shipping & Delivery:** Physical shipping with flat rates: $500 domestic, $2,500 international. Dispatch in 24-48 business hours; domestic transit 3-7 business days, international 10-20 business days.
+- **Cancellations, Returns & Refunds:** All sales are final. We do not accept returns, exchanges, order cancellations, or refund requests once an order is placed.
+- **Payment Methods:** Credit/debit cards, bank wire/transfer, and cash/cash on delivery (COD).
+- **Support:** This virtual assistant is the sole and primary support channel; there is no live human support desk.
 """
 
 

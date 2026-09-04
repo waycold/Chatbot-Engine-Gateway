@@ -1,5 +1,7 @@
 """Unit and Integration tests for Gateway Services (Django API, LLM Client, Redis Memory, Knowledge Base, Tools and Security)."""
-from typing import Any
+import json
+from pathlib import Path
+from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException, status
@@ -95,7 +97,7 @@ class TestDjangoAPIService:
         # Django's field is `title`; the raw wire payload carries no `name` mirror.
         # The `name` mirror is added by the gateway's `_shape_catalog_item`, which this
         # test bypasses by reading the HTTP response directly.
-        assert data["results"][0]["title"] == "Servicio Cloud AI"
+        assert data["results"][0]["title"] == "Cloud AI Service"
 
     @pytest.mark.asyncio
     async def test_django_api_service_search_catalog_scoring(self) -> None:
@@ -117,6 +119,85 @@ class TestDjangoAPIService:
         with pytest.raises(httpx.TimeoutException) as exc_info:
             await client.get("/api/auth/verify/")
         assert "Connection timed out" in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_django_api_service_reuses_single_http_client_across_calls(self) -> None:
+        """Proves exactly ONE httpx.AsyncClient is constructed across several calls to
+        different DjangoAPIService methods, and that no call leaves the shared client
+        closed -- the only real way to catch the closed-client regression this
+        refactor guards against.
+
+        If any call site still wrapped `get_client()`'s return value in
+        `async with client:`, that method -- IF it is the first one to ever touch a
+        fresh (`UNOPENED`) client -- would invoke `AsyncClient.__aexit__` and CLOSE the
+        shared client right after its own request, silently breaking every subsequent
+        Django call for the rest of the process's life (a failure this service's own
+        try/except-and-fall-back-to-mock pattern would happily mask as "still
+        working"). `_ensure_client()` recreates a fresh client whenever `self._client`
+        is closed, so a construction-count check alone is only conclusive when the
+        method under test is the FIRST client-touching call on that instance -- hence
+        each method below gets its own brand-new service first, before the combined
+        multi-method reuse check at the end.
+        """
+
+        async def call_first_and_inspect(method_name: str, kwargs: dict[str, Any]) -> tuple[int, bool]:
+            """Calls `method_name` as the FIRST client-touching op on a fresh service.
+
+            Returns (construction_count, client_is_closed_afterwards).
+            """
+            construction_count = 0
+            real_init = httpx.AsyncClient.__init__
+
+            def counting_init(self: httpx.AsyncClient, *args: Any, **kwargs2: Any) -> None:
+                nonlocal construction_count
+                construction_count += 1
+                real_init(self, *args, **kwargs2)
+
+            service = DjangoAPIService()
+            with patch.object(httpx.AsyncClient, "__init__", counting_init):
+                await getattr(service, method_name)(**kwargs)
+            closed = service._client is None or service._client.is_closed
+            await service.close()
+            return construction_count, closed
+
+        for method_name, kwargs in [
+            ("search_catalog", {"query": "cloud", "limit": 1}),
+            ("get_inventory_health", {"status_filter": "all", "limit": 1}),
+            ("get_product_profitability", {"limit": 1}),
+        ]:
+            count, closed = await call_first_and_inspect(method_name, kwargs)
+            assert count == 1, (
+                f"{method_name} constructed {count} httpx.AsyncClient instances on a "
+                f"single call (expected 1)."
+            )
+            assert closed is False, (
+                f"{method_name} left the shared httpx.AsyncClient CLOSED after a single "
+                f"call -- it is very likely still wrapping `get_client()`'s result in "
+                f"`async with client:`, which would silently break every later Django call."
+            )
+
+        # And prove genuine reuse: several calls to different methods on ONE instance
+        # must only ever construct the underlying client once, in whatever order.
+        construction_count = 0
+        real_init = httpx.AsyncClient.__init__
+
+        def counting_init(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+            nonlocal construction_count
+            construction_count += 1
+            real_init(self, *args, **kwargs)
+
+        service = DjangoAPIService()
+        with patch.object(httpx.AsyncClient, "__init__", counting_init):
+            await service.search_catalog(query="cloud", limit=1)
+            await service.get_inventory_health(status_filter="all", limit=1)
+            await service.get_product_profitability(limit=1)
+
+        assert construction_count == 1, (
+            f"Expected exactly 1 httpx.AsyncClient construction across 3 sequential "
+            f"method calls on one service instance, got {construction_count} -- the "
+            f"shared client is being closed and recreated somewhere."
+        )
+        await service.close()
 
 
 # ==============================================================================
@@ -144,6 +225,51 @@ class TestDjangoAPIExtendedEndpointsAndTools:
         assert res.get("status") == "success"
         assert "total_products_tracked" in res
         assert len(res["items"]) > 0
+
+    @pytest.mark.asyncio
+    async def test_get_inventory_health_stock_matches_fixture_for_every_product(self) -> None:
+        """Cross-consistency regression: `get_inventory_health`'s fallback must report
+        the SAME stock as `data/catalog_fixture.json` for every single product id, and
+        must agree with the independent `verify_items` (live stock re-check) path too.
+
+        A previous hardcoded mock fallback silently contradicted the fixture for
+        products 2 and 4 (wrong stock, and a fabricated product name/id-4 that did not
+        exist in the fixture at all). This test covers EVERY fixture id, not just the
+        two that happened to be caught before, so any future re-introduction of a
+        hand-invented inventory number fails here immediately.
+        """
+        fixture = json.loads(Path("data/catalog_fixture.json").read_text(encoding="utf-8"))
+        fixture_items = fixture["items"]
+        assert len(fixture_items) > 0
+
+        service = DjangoAPIService()
+
+        inv_res = await service.get_inventory_health(status_filter="all", limit=len(fixture_items))
+        assert inv_res.get("status") == "success"
+        inv_stock_by_id = {item["id"]: item["stock"] for item in inv_res["items"]}
+        assert len(inv_stock_by_id) == len(fixture_items), (
+            "get_inventory_health did not list every fixture product even though "
+            "limit covered them all."
+        )
+
+        # Independent path: verify_items is the live stock/price re-check used by the
+        # RAG/catalog flows, so agreement here proves get_inventory_health did not
+        # quietly fork its own copy of the catalog.
+        verify_res = await service.verify_items(item_ids=[item["id"] for item in fixture_items])
+        assert verify_res.get("status") == "success"
+        verify_stock_by_id = {item["id"]: item["stock"] for item in verify_res["items"]}
+
+        for item in fixture_items:
+            product_id = item["id"]
+            expected_stock = item["stock"]
+            assert inv_stock_by_id[product_id] == expected_stock, (
+                f"get_inventory_health reported stock={inv_stock_by_id[product_id]} for "
+                f"product {product_id}, but the fixture says {expected_stock}."
+            )
+            assert verify_stock_by_id[product_id] == expected_stock, (
+                f"verify_items reported stock={verify_stock_by_id[product_id]} for "
+                f"product {product_id}, but the fixture says {expected_stock}."
+            )
 
     @pytest.mark.asyncio
     async def test_get_product_profitability(self) -> None:
@@ -272,14 +398,14 @@ class TestLLMClientService:
         """Verifies that fallback message does not falsely claim unconfigured key when key is set."""
         # Unconfigured key scenario
         unconfigured_service = LLMClientService(api_key="your-google-ai-studio-api-key-here")
-        resp_unconf = unconfigured_service._generate_fallback_response("Hola")
-        assert "Configura GEMINI_API_KEY" in resp_unconf
+        resp_unconf = unconfigured_service._generate_fallback_response("Hello")
+        assert "Configure GEMINI_API_KEY" in resp_unconf
 
         # Configured key with error scenario
         configured_service = LLMClientService(api_key="AIzaSyA1234567890abcdefghijklmnopqrstuv")
-        resp_conf = configured_service._generate_fallback_response("Hola", error_context=Exception("503 Overloaded"))
-        assert "Configura GEMINI_API_KEY" not in resp_conf
-        assert "modo de contingencia temporal" in resp_conf
+        resp_conf = configured_service._generate_fallback_response("Hello", error_context=Exception("503 Overloaded"))
+        assert "Configure GEMINI_API_KEY" not in resp_conf
+        assert "temporary contingency mode" in resp_conf
 
     @pytest.mark.asyncio
     async def test_llm_client_mock_completion(self, mock_genai_client: MagicMock) -> None:
@@ -290,9 +416,9 @@ class TestLLMClientService:
         # Call mock generate_content
         response = service._client.models.generate_content(
             model="gemini-3.7-flash",
-            contents="Hola Gemini",
+            contents="Hello Gemini",
         )
-        assert response.text == "Hola, soy el agente de IA. ¿En qué puedo ayudarte?"
+        assert response.text == "Hello, I am the AI agent. How can I help you?"
         assert response.usage_metadata.total_token_count == 42
 
     @pytest.mark.asyncio
@@ -303,13 +429,13 @@ class TestLLMClientService:
 
         stream_gen = service._client.models.generate_content_stream(
             model="gemini-3.7-flash",
-            contents="Dame una introducción",
+            contents="Give me an introduction",
         )
 
         tokens = [chunk.text for chunk in stream_gen]
         assert len(tokens) == 4
-        assert tokens[0] == "Hola, "
-        assert "".join(tokens) == "Hola, soy el agente especializado. ¿En qué te puedo colaborar hoy?"
+        assert tokens[0] == "Hello, "
+        assert "".join(tokens) == "Hello, I am the specialized AI agent. How can I assist you today?"
 
     def test_llm_client_rate_limit_error_handling(self) -> None:
         """Verifies handling of Google AI Studio HTTP 429 Rate Limit exception."""
@@ -322,6 +448,169 @@ class TestLLMClientService:
         with pytest.raises(Exception) as exc_info:
             service._client.models.generate_content(model="gemini-3.7-flash", contents="Test")
         assert "429 RESOURCE_EXHAUSTED" in str(exc_info.value)
+
+    # --------------------------------------------------------------------------
+    # Real-method retry / fallback coverage (Fase 5).
+    #
+    # The three tests above only ever exercise the injected mock object directly
+    # (`service._client.models.generate_content(...)`) -- they never call the real
+    # public methods below, so the exponential-backoff-with-jitter retry, the
+    # transient-vs-non-transient classification, and the model-fallback-between-
+    # candidates logic inside `generate_content` / `generate_raw` had zero real
+    # coverage: a regression there could not have been caught by the tests above.
+    #
+    # `google.genai.Client` exposes the async surface as `client.aio.models.*`, and
+    # `generate_content`/`generate_raw` both prefer that surface when present
+    # (`hasattr(client, "aio") and hasattr(client.aio, "models")`), so the mocks
+    # below configure `mock_client.aio.models.generate_content` as an `AsyncMock`
+    # -- a bare `MagicMock()` would auto-vivify a non-async `.aio.models` attribute
+    # that silently bypasses whatever `side_effect` was set on `.models` instead.
+    # --------------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_llm_client_generate_content_retries_transient_error_then_succeeds(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """REGRESSION: `generate_content` must retry a transient error with backoff and recover.
+
+        Sensitive to two independent regressions:
+          1. A broken/removed retry loop -- the client would be called only once and
+             the transient exception would never be recovered from (asserted via
+             `call_count == 2` together with the successful return value).
+          2. A broken/removed backoff wait -- even if the retry loop itself still
+             worked, deleting the `await asyncio.sleep(...)` call would mean the
+             mocked `asyncio.sleep` is never awaited (asserted directly).
+        """
+        mock_client = MagicMock()
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        mock_client.aio.models.generate_content = AsyncMock(
+            side_effect=[
+                Exception("503 Service Unavailable: The model is overloaded."),
+                MockGenAIResponse(text="Recovered after transient retry."),
+            ]
+        )
+
+        service = LLMClientService()
+        service._client = mock_client
+
+        mock_sleep = AsyncMock()
+        monkeypatch.setattr("app.services.llm_client.asyncio.sleep", mock_sleep)
+
+        result = await service.generate_content(contents="Hello Gemini")
+
+        assert result == "Recovered after transient retry."
+        assert mock_client.aio.models.generate_content.call_count == 2
+        mock_sleep.assert_awaited_once()
+        assert mock_sleep.await_args.args[0] > 0
+
+    @pytest.mark.asyncio
+    async def test_llm_client_generate_content_non_transient_error_fails_fast_no_retries(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """REGRESSION: a non-transient error must NOT be retried with backoff.
+
+        Every candidate model raises the same non-transient error, so a correct
+        implementation attempts each candidate exactly once (no intra-model retry)
+        and never sleeps. Misclassifying this error as transient would both call
+        the client many more times (up to `max_retries` per candidate) and invoke
+        `asyncio.sleep`, so both assertions below are sensitive to that regression.
+        """
+        mock_client = MagicMock()
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        mock_client.aio.models.generate_content = AsyncMock(
+            side_effect=Exception("400 INVALID_ARGUMENT: malformed request body"),
+        )
+
+        service = LLMClientService()
+        service._client = mock_client
+        candidate_count = len(service._get_candidate_models())
+
+        mock_sleep = AsyncMock()
+        monkeypatch.setattr("app.services.llm_client.asyncio.sleep", mock_sleep)
+
+        result = await service.generate_content(contents="Hello Gemini")
+
+        assert isinstance(result, str)
+        assert mock_client.aio.models.generate_content.call_count == candidate_count
+        mock_sleep.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_llm_client_generate_content_falls_through_on_model_unavailable(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """REGRESSION: an unavailable/unknown model must fall through to the next candidate.
+
+        The first candidate model 404s; a correct implementation switches to the
+        next candidate immediately (no backoff wait) rather than retrying the same
+        dead model or giving up outright.
+
+        The error message deliberately ALSO contains a transient indicator
+        ("unavailable"). This matters: if `_is_model_unavailable_error` were broken
+        (e.g. always returned False), the error would still not raise -- it would
+        just be reclassified as a *transient* error on the SAME dead model and get
+        retried there with a backoff sleep instead of moving to the next candidate.
+        Both the total call count AND the final text would then coincidentally
+        still match (the second scripted side effect would simply be consumed as a
+        same-model retry instead of a next-candidate call), so `mock_sleep`
+        actually firing is what exposes that regression -- a message that could
+        only ever be read as "model unavailable" would not.
+        """
+        mock_client = MagicMock()
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        mock_client.aio.models.generate_content = AsyncMock(
+            side_effect=[
+                Exception("404 NOT_FOUND: model 'my-custom-model' is unavailable / not found"),
+                MockGenAIResponse(text="Served by fallback candidate model."),
+            ]
+        )
+
+        service = LLMClientService()
+        service._client = mock_client
+
+        mock_sleep = AsyncMock()
+        monkeypatch.setattr("app.services.llm_client.asyncio.sleep", mock_sleep)
+
+        result = await service.generate_content(contents="Hello Gemini", model="my-custom-model")
+
+        assert result == "Served by fallback candidate model."
+        assert mock_client.aio.models.generate_content.call_count == 2
+        mock_sleep.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_llm_client_generate_raw_retries_transient_error_then_succeeds(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """REGRESSION: `generate_raw` (used by the tool-calling loop) must also retry+backoff.
+
+        `generate_raw` duplicates the retry/backoff/fallback logic of `generate_content`
+        but returns the raw SDK response instead of collapsing it to `.text`; it had
+        the same zero real coverage and can regress independently.
+        """
+        mock_client = MagicMock()
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        raw_response = MockGenAIResponse(text="Raw response after retry.")
+        mock_client.aio.models.generate_content = AsyncMock(
+            side_effect=[
+                Exception("503 UNAVAILABLE: overloaded"),
+                raw_response,
+            ]
+        )
+
+        service = LLMClientService()
+        service._client = mock_client
+
+        mock_sleep = AsyncMock()
+        monkeypatch.setattr("app.services.llm_client.asyncio.sleep", mock_sleep)
+
+        result = await service.generate_raw(contents="Hello Gemini")
+
+        assert result is raw_response
+        assert mock_client.aio.models.generate_content.call_count == 2
+        mock_sleep.assert_awaited_once()
 
 
 # ==============================================================================
@@ -388,13 +677,13 @@ class TestRedisMemoryService:
         present on read to filter out another agent's turns from a shared session_id.
         """
         await mock_memory_service.add_message(
-            session_id="sess_iso_1", role="model", content="respuesta de ecommerce", agent_id="ecommerce",
+            session_id="sess_iso_1", role="model", content="ecommerce response", agent_id="ecommerce",
         )
         await mock_memory_service.add_message(
-            session_id="sess_iso_1", role="model", content="respuesta de analytics", agent_id="analytics",
+            session_id="sess_iso_1", role="model", content="analytics response", agent_id="analytics",
         )
         await mock_memory_service.add_message(
-            session_id="sess_iso_1", role="model", content="respuesta legacy sin tag",
+            session_id="sess_iso_1", role="model", content="legacy untagged response",
         )
 
         history = await mock_memory_service.get_history("sess_iso_1", limit=10)
@@ -413,6 +702,79 @@ class TestRedisMemoryService:
         with pytest.raises(ConnectionError) as exc_info:
             await service._redis_client.get("test_key")
         assert "Redis connection refused" in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_add_message_with_healthy_redis_does_not_write_fallback_store(
+        self, mock_memory_service: RedisMemoryService,
+    ) -> None:
+        """REGRESSION: `add_message` must NOT mirror into the in-memory fallback store
+        while Redis writes are actually succeeding -- only a missing Redis client, or a
+        genuinely failed write, may still land there (see `test_add_message_falls_back_
+        to_in_memory_store_when_redis_write_fails` below for that path).
+
+        Before this fix, `add_message` wrote into the fallback store "always, for
+        consistency", so this store grew by one entry per message forever even with
+        Redis perfectly healthy in a normal 24/7 process.
+        """
+        await mock_memory_service.add_message(session_id="sess_healthy_1", role="user", content="hello")
+        await mock_memory_service.add_message(session_id="sess_healthy_1", role="model", content="hi there")
+
+        assert mock_memory_service._fallback_store.get_history("sess_healthy_1") == []
+        assert len(mock_memory_service._fallback_store._sessions) == 0
+
+    @pytest.mark.asyncio
+    async def test_add_message_falls_back_to_in_memory_store_when_redis_write_fails(self) -> None:
+        """A message must still be preserved in the fallback store when Redis is
+        configured but the write itself fails -- this IS the "genuinely degraded" path
+        that must still mirror, so a real Redis blip does not silently drop a turn."""
+        # `spec=[...]` means `hasattr(failing_client, "pipeline")` is False, exactly
+        # like the real `redis.asyncio` client objects this service is written against
+        # when they don't support pipelining, so `add_message` takes its plain
+        # rpush-then-expire branch and hits the `rpush` failure directly.
+        failing_client = AsyncMock(spec=["rpush", "expire"])
+        failing_client.rpush.side_effect = ConnectionError("Redis connection refused")
+
+        service = RedisMemoryService()
+        service._redis_client = failing_client
+
+        await service.add_message(session_id="sess_degraded_1", role="user", content="hello")
+
+        history = service._fallback_store.get_history("sess_degraded_1")
+        assert len(history) == 1
+        assert history[0]["content"] == "hello"
+
+    @pytest.mark.asyncio
+    async def test_fallback_store_stays_bounded_across_many_sessions_with_healthy_redis(self) -> None:
+        """`ensure_session_owner`'s deliberate owner-mirror (unchanged by this fix --
+        see its own docstring) is the ONE write that still lands in the fallback store
+        while Redis is fully healthy, so it is the path that must prove the TTL/LRU
+        bound actually holds: many distinct sessions under a genuine sustained outage
+        (or, as here, just many real users) must never grow the fallback store past its
+        configured cap.
+        """
+
+        class _AlwaysCreatesOwnerRedisStub:
+            """Minimal Redis stand-in where `SET ... NX` always reports success, as if
+            every session_id presented were brand new -- worst case for growth."""
+
+            async def set(self, key: str, value: str, nx: bool = True, ex: Optional[int] = None) -> bool:
+                return True
+
+            async def ping(self) -> bool:
+                return True
+
+        cap = 5
+        service = RedisMemoryService(fallback_max_sessions=cap)
+        service._redis_client = _AlwaysCreatesOwnerRedisStub()
+
+        for i in range(cap * 4):
+            token = await service.ensure_session_owner(f"sess-bounded-{i}")
+            assert token is not None  # every call above is a "brand new" session_id
+
+        assert len(service._fallback_store._sessions) <= cap, (
+            f"fallback store grew to {len(service._fallback_store._sessions)} entries, "
+            f"exceeding its configured cap of {cap}."
+        )
 
 
 # ==============================================================================
@@ -469,9 +831,10 @@ class TestKnowledgeBaseService:
         content = await service.get_ecommerce_context()
 
         assert content is not None
-        assert "Información de Negocio y Políticas (Fallback)" in content
-        assert "Garantías:" in content or "14 días" in content
-        assert "Métodos de Pago:" in content
+        assert "Business Information and Policies (Fallback)" in content
+        assert "All sales are final" in content
+        assert "$500" in content and "$2,500" in content
+        assert "Payment Methods:" in content
 
     def test_get_knowledge_base_service_singleton(self) -> None:
         """Verifies singleton getter returns consistent instance."""

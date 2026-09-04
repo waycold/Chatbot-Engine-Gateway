@@ -30,36 +30,36 @@ CATALOG_FIXTURE_PATH = "data/catalog_fixture.json"
 _FALLBACK_CATALOG_ITEMS: list[dict[str, Any]] = [
     {
         "id": 1,
-        "title": "Servicio Cloud AI",
-        "slug": "servicio-cloud-ai",
+        "title": "Cloud AI Service",
+        "slug": "cloud-ai-service",
         "price": 49.99,
         "currency": "USD",
         "stock": 10,
         "brand": "Cloud Ops Studio",
-        "category": "Servicios",
-        "description": "Despliegue y configuración de microservicios de IA escalables en la nube.",
+        "category": "Services",
+        "description": "Deployment and configuration of scalable cloud AI microservices.",
     },
     {
         "id": 3,
-        "title": "Curso Avanzado de FastAPI & Microservicios",
-        "slug": "curso-avanzado-de-fastapi-microservicios",
+        "title": "Advanced FastAPI & Microservices Course",
+        "slug": "advanced-fastapi-microservices-course",
         "price": 49.99,
         "currency": "USD",
         "stock": 50,
         "brand": "Academy Pro",
-        "category": "Cursos",
-        "description": "Microservicios de alto rendimiento con FastAPI, Pydantic v2 y Docker.",
+        "category": "Courses",
+        "description": "High-performance microservices with FastAPI, Pydantic v2, and Docker.",
     },
     {
         "id": 6,
-        "title": "Template Backend Django + FastAPI Gateway",
-        "slug": "template-backend-django-fastapi-gateway",
+        "title": "Django Backend + FastAPI Gateway Template",
+        "slug": "django-backend-fastapi-gateway-template",
         "price": 29.99,
         "currency": "USD",
         "stock": 100,
         "brand": "DevKit",
         "category": "Templates",
-        "description": "Boilerplate de producción desacoplado con autenticación por secret y Redis pub/sub.",
+        "description": "Decoupled production boilerplate with secret-based auth and Redis pub/sub.",
     },
 ]
 
@@ -391,9 +391,32 @@ def _build_embedding_text(product: dict[str, Any]) -> str:
     """Mirrors Django's `build_embedding_text()`: title + category + description."""
     return (
         f"{product.get('title') or product.get('name') or ''}. "
-        f"Categoría: {product.get('category') or ''}. "
+        f"Category: {product.get('category') or ''}. "
         f"{product.get('description') or ''}"
     ).strip()
+
+
+# Threshold (in units) at or below which a non-zero stock counts as "critical" for the
+# `get_inventory_health` fallback below. Simple and deliberately documented here rather
+# than derived from any external policy: `stock == 0` -> "out_of_stock",
+# `0 < stock <= CRITICAL_STOCK_THRESHOLD` -> "critical", anything higher -> "healthy".
+CRITICAL_STOCK_THRESHOLD = 5
+
+
+def _classify_inventory_status(stock: int) -> str:
+    """Classifies a fixture item's inventory status from its real stock count.
+
+    Args:
+        stock: The item's current stock count.
+
+    Returns:
+        One of "out_of_stock", "critical" or "healthy" per `CRITICAL_STOCK_THRESHOLD`.
+    """
+    if stock <= 0:
+        return "out_of_stock"
+    if stock <= CRITICAL_STOCK_THRESHOLD:
+        return "critical"
+    return "healthy"
 
 
 class DjangoAPIService:
@@ -424,13 +447,30 @@ class DjangoAPIService:
         self._token_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 
     async def get_client(self) -> httpx.AsyncClient:
-        """Returns an async HTTP client configured with base URL and internal headers."""
-        return httpx.AsyncClient(base_url=self.base_url, headers=self._headers, timeout=self.timeout)
+        """Returns the shared, persistent httpx.AsyncClient, creating it lazily if needed.
+
+        Every call site in this class does `client = await self.get_client()` followed
+        directly by a request call -- NEVER `async with client:`. The client instance
+        returned here is shared across the whole service (and, in the running app, the
+        whole process): wrapping it in `async with` would call `AsyncClient.__aexit__`
+        on the FIRST request and close the shared client, silently breaking every
+        subsequent Django call for the rest of the process's life (a regression this
+        service's own try/except-and-fall-back-to-mock pattern would happily mask, so
+        it would look like everything still "works" via mock fallback while the real
+        integration is dead).
+
+        The client's lifecycle is owned by `start()`/`close()`, wired to app.main's
+        lifespan hook -- not by any individual call site. This lazy fallback exists so
+        a service method still works if called before `start()` (e.g. in a test that
+        never runs the lifespan).
+        """
+        return self._ensure_client()
 
     async def start(self) -> None:
         """Initializes the persistent httpx.AsyncClient session."""
-        if self._client is None or self._client.is_closed:
-            self._client = await self.get_client()
+        already_running = self._client is not None and not self._client.is_closed
+        self._ensure_client()
+        if not already_running:
             logger.info("Django HTTP Client started targeting %s", self.base_url)
 
     async def close(self) -> None:
@@ -441,7 +481,7 @@ class DjangoAPIService:
             self._client = None
 
     def _ensure_client(self) -> httpx.AsyncClient:
-        """Returns the active client or creates an ephemeral one if not started."""
+        """Returns the active persistent client, creating it if not started or closed."""
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(base_url=self.base_url, headers=self._headers, timeout=self.timeout)
         return self._client
@@ -454,17 +494,16 @@ class DjangoAPIService:
         """Fetches developer CV, skills, and projects data from Django monolith."""
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/internal/portfolio/")
-                if response.status_code == 200:
-                    return response.json()
+            response = await client.get("/api/internal/portfolio/")
+            if response.status_code == 200:
+                return response.json()
         except Exception as exc:
             logger.warning("Failed to fetch portfolio data from Django: %s. Using default profile.", exc)
 
         return {
             "name": "Facundo / Fullstack & AI Engineer",
             "title": "Senior Software & AI Engineer",
-            "bio": "Especialista en arquitecturas de backend distribuidas con Python, FastAPI, Django, y orquestación de LLMs.",
+            "bio": "Specialist in distributed backend architectures with Python, FastAPI, Django, and LLM orchestration.",
             "skills": [
                 "Python (FastAPI, Django, Asyncio, Pydantic)",
                 "AI & LLMs (Google GenAI, Gemini, RAG, Multi-Agent Systems, Function Calling)",
@@ -475,17 +514,17 @@ class DjangoAPIService:
             "projects": [
                 {
                     "title": "Chatbot Engine Gateway",
-                    "description": "Microservicio de IA de alto rendimiento con FastAPI, Google GenAI SDK, Server-Sent Events y Redis.",
+                    "description": "High-performance AI microservice with FastAPI, Google GenAI SDK, Server-Sent Events, and Redis.",
                     "technologies": ["FastAPI", "Python 3.11", "Google GenAI", "Redis", "SSE"],
                 },
                 {
                     "title": "E-Commerce Core Monolith",
-                    "description": "Plataforma de comercio electrónico con backend Django REST Framework y pasarelas de pago.",
+                    "description": "E-commerce platform with Django REST Framework backend and payment gateways.",
                     "technologies": ["Django", "PostgreSQL", "Celery", "Redis"],
                 },
                 {
                     "title": "Real-time Business Analytics Dashboard",
-                    "description": "Motor de analíticas y KPIs con agregación en tiempo real y soporte para consultas en lenguaje natural.",
+                    "description": "Analytics and KPI engine with real-time aggregation and natural language query support.",
                     "technologies": ["FastAPI", "Pandas", "PostgreSQL", "React"],
                 },
             ],
@@ -530,16 +569,15 @@ class DjangoAPIService:
         for endpoint in ["/api/v1/internal/catalog/search/", "/api/products/"]:
             try:
                 client = await self.get_client()
-                async with client:
-                    response = await client.get(endpoint, params=params)
-                    if response.status_code == 200:
-                        data = response.json()
-                        if isinstance(data, dict):
-                            items = data.get("items") or data.get("results") or []
-                            if items:
-                                return [_shape_catalog_item(item) for item in items if isinstance(item, dict)]
-                        elif isinstance(data, list) and data:
-                            return [_shape_catalog_item(item) for item in data if isinstance(item, dict)]
+                response = await client.get(endpoint, params=params)
+                if response.status_code == 200:
+                    data = response.json()
+                    if isinstance(data, dict):
+                        items = data.get("items") or data.get("results") or []
+                        if items:
+                            return [_shape_catalog_item(item) for item in items if isinstance(item, dict)]
+                    elif isinstance(data, list) and data:
+                        return [_shape_catalog_item(item) for item in data if isinstance(item, dict)]
             except Exception as exc:
                 logger.debug("Catalog endpoint '%s' query error: %s", endpoint, exc)
 
@@ -595,13 +633,12 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get(f"/api/v1/internal/catalog/items/{item_id}/")
-                if response.status_code == 200:
-                    data = response.json()
-                    if isinstance(data, dict):
-                        return _shape_catalog_item(data)
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get(f"/api/v1/internal/catalog/items/{item_id}/")
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data, dict):
+                    return _shape_catalog_item(data)
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.debug("Get catalog item '%s' query error: %s", item_id, exc)
@@ -647,11 +684,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/analytics/query/", params=params, headers=headers)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get("/api/v1/internal/analytics/query/", params=params, headers=headers)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/analytics/query/: %s", exc)
@@ -681,9 +717,9 @@ class DjangoAPIService:
                 "gross_margin_pct": 60.0,
             },
             "breakdown": [
-                {"dimension_value": "Cursos & Software", "revenue_usd": 85000.00, "units": 1100, "margin_pct": 72.5},
-                {"dimension_value": "Servicios Cloud", "revenue_usd": 45000.00, "units": 450, "margin_pct": 55.0},
-                {"dimension_value": "Consultoría", "revenue_usd": 18500.00, "units": 290, "margin_pct": 48.2},
+                {"dimension_value": "Courses & Software", "revenue_usd": 85000.00, "units": 1100, "margin_pct": 72.5},
+                {"dimension_value": "Cloud Services", "revenue_usd": 45000.00, "units": 450, "margin_pct": 55.0},
+                {"dimension_value": "Consulting", "revenue_usd": 18500.00, "units": 290, "margin_pct": 48.2},
             ],
             "source": "Django Sales Analytics Engine (Fallback)",
         }
@@ -707,11 +743,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/inventory/health/", params=params, headers=headers)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get("/api/v1/internal/inventory/health/", params=params, headers=headers)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/inventory/health/: %s", exc)
@@ -724,20 +759,45 @@ class DjangoAPIService:
                 "items": [],
             }
 
-        # Fallback inventory report
+        # Fallback inventory report -- DERIVED from the shared catalog fixture (via
+        # `self._catalog_items()`, itself backed by `_load_catalog_fixture()`), never
+        # hand-invented. `total_products_tracked`, `critical_stock_count`,
+        # `out_of_stock_count` and `total_inventory_valuation_usd` are always computed
+        # across the WHOLE fixture regardless of `status_filter`: those are aggregate
+        # totals for the store, while `status_filter`/`limit` only narrow which items
+        # are listed under `items`. `unit_cost` and `runout_days_est` are deliberately
+        # NOT emitted -- the fixture carries no cost or sales-velocity data to support
+        # them, and a previous version fabricated both.
+        classified_items = [
+            {
+                "id": item["id"],
+                "name": item["title"],
+                "stock": item["stock"],
+                "status": _classify_inventory_status(item["stock"]),
+                "price": item["price"],
+            }
+            for item in self._catalog_items()
+        ]
+
+        total_inventory_valuation_usd = round(
+            sum(item["stock"] * item["price"] for item in classified_items), 2
+        )
+        critical_stock_count = sum(1 for item in classified_items if item["status"] == "critical")
+        out_of_stock_count = sum(1 for item in classified_items if item["status"] == "out_of_stock")
+
+        if status_filter and status_filter != "all":
+            listed_items = [item for item in classified_items if item["status"] == status_filter]
+        else:
+            listed_items = classified_items
+
         return {
             "status": "success",
             "status_filter": status_filter,
-            "total_products_tracked": 120,
-            "critical_stock_count": 3,
-            "out_of_stock_count": 1,
-            "total_inventory_valuation_usd": 32540.00,
-            "items": [
-                {"id": 1, "name": "Servicio Cloud AI", "stock": 10, "status": "healthy", "runout_days_est": 45, "unit_cost": 20.00, "price": 49.99},
-                {"id": 2, "name": "Consultoría DevOps", "stock": 2, "status": "critical", "runout_days_est": 5, "unit_cost": 50.00, "price": 120.00},
-                {"id": 3, "name": "Curso Avanzado de FastAPI & Microservicios", "stock": 50, "status": "healthy", "runout_days_est": 120, "unit_cost": 10.00, "price": 49.99},
-                {"id": 4, "name": "Módulo de Integración LLM", "stock": 0, "status": "out_of_stock", "runout_days_est": 0, "unit_cost": 30.00, "price": 89.00},
-            ][:limit],
+            "total_products_tracked": len(classified_items),
+            "critical_stock_count": critical_stock_count,
+            "out_of_stock_count": out_of_stock_count,
+            "total_inventory_valuation_usd": total_inventory_valuation_usd,
+            "items": listed_items[:limit],
             "source": "Django Inventory Health Engine (Fallback)",
         }
 
@@ -766,11 +826,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/analytics/margins/", params=params, headers=headers)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get("/api/v1/internal/analytics/margins/", params=params, headers=headers)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/analytics/margins/: %s", exc)
@@ -788,10 +847,10 @@ class DjangoAPIService:
             "group_by": group_by,
             "overall_gross_margin_pct": 58.4,
             "ranking": [
-                {"name": "Curso Avanzado de FastAPI & Microservicios", "revenue_usd": 42500.00, "cost_usd": 8500.00, "gross_profit_usd": 34000.00, "margin_pct": 80.0},
-                {"name": "Módulo de Integración LLM & Agentes Autónomos", "revenue_usd": 38000.00, "cost_usd": 11400.00, "gross_profit_usd": 26600.00, "margin_pct": 70.0},
-                {"name": "Servicio Cloud AI", "revenue_usd": 45000.00, "cost_usd": 20250.00, "gross_profit_usd": 24750.00, "margin_pct": 55.0},
-                {"name": "Consultoría DevOps", "revenue_usd": 24000.00, "cost_usd": 12000.00, "gross_profit_usd": 12000.00, "margin_pct": 50.0},
+                {"name": "Advanced FastAPI & Microservices Course", "revenue_usd": 42500.00, "cost_usd": 8500.00, "gross_profit_usd": 34000.00, "margin_pct": 80.0},
+                {"name": "LLM Integration & Autonomous Agents Module", "revenue_usd": 38000.00, "cost_usd": 11400.00, "gross_profit_usd": 26600.00, "margin_pct": 70.0},
+                {"name": "Cloud AI Service", "revenue_usd": 45000.00, "cost_usd": 20250.00, "gross_profit_usd": 24750.00, "margin_pct": 55.0},
+                {"name": "DevOps Consulting", "revenue_usd": 24000.00, "cost_usd": 12000.00, "gross_profit_usd": 12000.00, "margin_pct": 50.0},
             ][:limit],
             "source": "Django Margins Analytics Engine (Fallback)",
         }
@@ -815,11 +874,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/analytics/funnel/", params=params, headers=headers)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get("/api/v1/internal/analytics/funnel/", params=params, headers=headers)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/analytics/funnel/: %s", exc)
@@ -845,8 +903,8 @@ class DjangoAPIService:
             "conversion_rate_pct": 4.82,
             "cart_abandonment_rate_pct": 60.77,
             "top_abandoned_products": [
-                {"name": "Consultoría de Arquitectura de Software", "abandon_count": 142, "lost_revenue_usd": 17040.00},
-                {"name": "Curso Avanzado de FastAPI", "abandon_count": 98, "lost_revenue_usd": 4899.02},
+                {"name": "Software Architecture Consulting", "abandon_count": 142, "lost_revenue_usd": 17040.00},
+                {"name": "Advanced FastAPI Course", "abandon_count": 98, "lost_revenue_usd": 4899.02},
             ],
             "coupon_roi": {
                 "active_coupons": 2,
@@ -879,11 +937,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/catalog/reviews-summary/", params=params, headers=headers)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get("/api/v1/internal/catalog/reviews-summary/", params=params, headers=headers)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/reviews-summary/: %s", exc)
@@ -908,9 +965,9 @@ class DjangoAPIService:
             "rating_distribution": {"5_star": 280, "4_star": 36, "3_star": 8, "2_star": 3, "1_star": 1},
             "sentiment_summary": {"positive_pct": 96.3, "neutral_pct": 2.5, "critical_pct": 1.2},
             "highlights": [
-                "Excelente nivel técnico y claridad en los cursos de FastAPI y LLMs.",
-                "Soporte rápido y resolución efectiva de dudas de arquitectura.",
-                "Plantillas bien estructuradas y listas para despliegue.",
+                "Outstanding technical depth and clarity in FastAPI and LLM courses.",
+                "Fast support and effective software architecture problem solving.",
+                "Well-structured templates ready for production deployment.",
             ],
             "critical_alerts": [],
             "source": "Django Customer Reviews Engine (Fallback)",
@@ -934,11 +991,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/customers/insights/", params=params, headers=headers)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get("/api/v1/internal/customers/insights/", params=params, headers=headers)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/customers/insights/: %s", exc)
@@ -958,16 +1014,16 @@ class DjangoAPIService:
             "segment_filter": segment,
             "total_customers": 2450,
             "segments": {
-                "vip": {"count": 185, "avg_ltv_usd": 1250.00, "description": "Top 10% compradores recurrentes"},
-                "at_risk": {"count": 94, "avg_days_inactive": 72, "description": "Inactivos > 60 días"},
-                "new": {"count": 310, "avg_order_value_usd": 85.00, "description": "Registrados últimos 30 días"},
-                "standard": {"count": 1861, "avg_ltv_usd": 140.00, "description": "Compradores regulares"},
+                "vip": {"count": 185, "avg_ltv_usd": 1250.00, "description": "Top 10% repeat buyers"},
+                "at_risk": {"count": 94, "avg_days_inactive": 72, "description": "Inactive > 60 days"},
+                "new": {"count": 310, "avg_order_value_usd": 85.00, "description": "Registered in last 30 days"},
+                "standard": {"count": 1861, "avg_ltv_usd": 140.00, "description": "Regular buyers"},
             },
             "top_regions": [
                 {"country": "Argentina", "customer_count": 1120, "revenue_share_pct": 45.7},
-                {"country": "España", "customer_count": 480, "revenue_share_pct": 21.3},
-                {"country": "México", "customer_count": 390, "revenue_share_pct": 16.2},
-                {"country": "Estados Unidos / Otros", "customer_count": 460, "revenue_share_pct": 16.8},
+                {"country": "Spain", "customer_count": 480, "revenue_share_pct": 21.3},
+                {"country": "Mexico", "customer_count": 390, "revenue_share_pct": 16.2},
+                {"country": "United States / Other", "customer_count": 460, "revenue_share_pct": 16.8},
             ],
             "source": "Django Customer Insights Engine (Fallback)",
         }
@@ -1028,11 +1084,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.post("/api/v1/internal/catalog/semantic-search/", json=payload)
-                if response.status_code == 200:
-                    return _shape_response_items(response.json())
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.post("/api/v1/internal/catalog/semantic-search/", json=payload)
+            if response.status_code == 200:
+                return _shape_response_items(response.json())
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/semantic-search/: %s", exc)
@@ -1101,11 +1156,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.post("/api/v1/internal/query/raw-read/", json=payload, headers=headers)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.post("/api/v1/internal/query/raw-read/", json=payload, headers=headers)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/query/raw-read/: %s", exc)
@@ -1126,9 +1180,9 @@ class DjangoAPIService:
             "rows_returned": 3,
             "columns": ["id", "name", "category", "price", "stock"],
             "data": [
-                [1, "Servicio Cloud AI", "Servicios", 49.99, 10],
-                [2, "Consultoría DevOps", "Servicios", 120.00, 5],
-                [3, "Curso Avanzado de FastAPI", "Cursos", 49.99, 50],
+                [1, "Cloud AI Service", "Services", 49.99, 10],
+                [2, "DevOps Consulting", "Services", 120.00, 5],
+                [3, "Advanced FastAPI Course", "Courses", 49.99, 50],
             ],
             "execution_time_ms": 12.4,
             "sandbox_mode": True,
@@ -1209,11 +1263,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.post("/api/v1/internal/catalog/vector-search/", json=payload)
-                if response.status_code == 200:
-                    return _shape_response_items(response.json())
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.post("/api/v1/internal/catalog/vector-search/", json=payload)
+            if response.status_code == 200:
+                return _shape_response_items(response.json())
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/vector-search/: %s", exc)
@@ -1284,11 +1337,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.post("/api/v1/internal/catalog/embeddings/similar/", json=payload)
-                if response.status_code == 200:
-                    return _shape_response_items(response.json())
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.post("/api/v1/internal/catalog/embeddings/similar/", json=payload)
+            if response.status_code == 200:
+                return _shape_response_items(response.json())
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/embeddings/similar/: %s", exc)
@@ -1339,11 +1391,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/catalog/embeddings/pending/", params=params)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get("/api/v1/internal/catalog/embeddings/pending/", params=params)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/embeddings/pending/: %s", exc)
@@ -1429,11 +1480,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.post("/api/v1/internal/catalog/embeddings/upsert/", json=payload)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.post("/api/v1/internal/catalog/embeddings/upsert/", json=payload)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/embeddings/upsert/: %s", exc)
@@ -1474,11 +1524,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.post("/api/v1/internal/catalog/embeddings/mark-error/", json=payload)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.post("/api/v1/internal/catalog/embeddings/mark-error/", json=payload)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/embeddings/mark-error/: %s", exc)
@@ -1532,11 +1581,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.post("/api/v1/internal/catalog/items/verify/", json=payload)
-                if response.status_code == 200:
-                    return _shape_response_items(response.json())
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.post("/api/v1/internal/catalog/items/verify/", json=payload)
+            if response.status_code == 200:
+                return _shape_response_items(response.json())
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/items/verify/: %s", exc)
@@ -1618,11 +1666,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/catalog/facets/", params=params)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get("/api/v1/internal/catalog/facets/", params=params)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/facets/: %s", exc)
@@ -1692,11 +1739,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.post("/api/v1/internal/catalog/semantic-search/", json=payload)
-                if response.status_code == 200:
-                    return _shape_response_items(response.json())
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.post("/api/v1/internal/catalog/semantic-search/", json=payload)
+            if response.status_code == 200:
+                return _shape_response_items(response.json())
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/semantic-search/ (lexical): %s", exc)
@@ -1760,11 +1806,10 @@ class DjangoAPIService:
         last_error = "Service unreachable"
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/analytics/metrics/", params=params, headers=headers)
-                if response.status_code == 200:
-                    return response.json()
-                last_error = f"HTTP {response.status_code}: {response.text}"
+            response = await client.get("/api/v1/internal/analytics/metrics/", params=params, headers=headers)
+            if response.status_code == 200:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to query analytics from Django: %s. Using mock metrics.", exc)
@@ -1911,28 +1956,27 @@ class DjangoAPIService:
 
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.post("/api/v1/internal/auth/validate-token/", json={"token": token})
-                if response.status_code == 200:
-                    try:
-                        payload = response.json()
-                    except Exception as exc:
-                        logger.warning("Token validation response was not valid JSON: %s", exc)
-                        return _denied_identity(TOKEN_INVALID_ERROR)
+            response = await client.post("/api/v1/internal/auth/validate-token/", json={"token": token})
+            if response.status_code == 200:
+                try:
+                    payload = response.json()
+                except Exception as exc:
+                    logger.warning("Token validation response was not valid JSON: %s", exc)
+                    return _denied_identity(TOKEN_INVALID_ERROR)
 
-                    identity = _normalize_auth_identity(payload)
-                    # No-op for a denied identity: only successes are cached.
-                    self._store_validation(token, identity)
-                    return identity
+                identity = _normalize_auth_identity(payload)
+                # No-op for a denied identity: only successes are cached.
+                self._store_validation(token, identity)
+                return identity
 
-                # Django answered, so its answer is authoritative and the dev escape
-                # hatch below does not apply: a reachable auth service saying "no" is
-                # a real "no", not the outage that hatch exists for.
-                logger.warning(
-                    "Django token validation returned HTTP %s; denying the token.",
-                    response.status_code,
-                )
-                return _denied_identity(TOKEN_INVALID_ERROR)
+            # Django answered, so its answer is authoritative and the dev escape
+            # hatch below does not apply: a reachable auth service saying "no" is
+            # a real "no", not the outage that hatch exists for.
+            logger.warning(
+                "Django token validation returned HTTP %s; denying the token.",
+                response.status_code,
+            )
+            return _denied_identity(TOKEN_INVALID_ERROR)
         except Exception as exc:
             logger.warning("Token validation failed via Django: %s", exc)
 
@@ -1971,9 +2015,8 @@ class DjangoAPIService:
         """Verifies connectivity with the Django backend via /api/v1/internal/health/."""
         try:
             client = await self.get_client()
-            async with client:
-                response = await client.get("/api/v1/internal/health/", timeout=2.0)
-                return response.status_code == 200
+            response = await client.get("/api/v1/internal/health/", timeout=2.0)
+            return response.status_code == 200
         except Exception:
             return False
 

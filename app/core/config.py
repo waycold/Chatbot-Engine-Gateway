@@ -249,6 +249,74 @@ class Settings(BaseSettings):
             data["ENABLE_MOCK_FALLBACK"] = str(environment) != "production"
         return data
 
+    @model_validator(mode="after")
+    def _validate_production_readiness(self) -> "Settings":
+        """Fails fast at startup when ENVIRONMENT=="production" but critical config was
+        left at an empty/localhost placeholder -- a forgotten dashboard variable in a
+        real deploy must never start "successfully" and then fail silently on the
+        first real request.
+
+        Runs AFTER field validation (so `GEMINI_API_KEY`'s alternate-env-var fallback
+        and `BACKEND_CORS_ORIGINS`'s parsing have already applied) and composes
+        cleanly with `_default_enable_mock_fallback` above, a separate "before"
+        validator on this same class.
+
+        Only a literal `ENVIRONMENT == "production"` triggers this -- the same
+        exact-match casing convention `app/services/django_api.py` already uses for
+        its `ENVIRONMENT == "development"` dev-only auth escape hatch. Development,
+        staging, test, or any other value keep working exactly as today, with their
+        current defaults untouched.
+
+        The URL/origin checks below deliberately test the HOST, not string equality
+        against the field's literal default: a real deploy that copy-pastes the dev
+        value as `http://127.0.0.1:8000` (the exact form this repo's own `.env` uses
+        for local dev) instead of the field default's `http://localhost:8000` is just
+        as broken in production, and a string-equality check would silently miss it
+        (this was caught live by an adversarial review of the first version of this
+        validator -- it only compared against the one literal default string).
+        """
+        if self.ENVIRONMENT != "production":
+            return self
+
+        def _is_loopback_url(raw_url: str) -> bool:
+            """True if `raw_url`'s host is localhost/127.0.0.1/[::1] in any form."""
+            from urllib.parse import urlparse
+
+            try:
+                host = (urlparse(raw_url).hostname or "").lower()
+            except ValueError:
+                return False
+            return host in {"localhost", "127.0.0.1", "::1"}
+
+        def _is_loopback_origin(raw_origin: str) -> bool:
+            """Same loopback check for a bare CORS origin (scheme://host[:port])."""
+            return _is_loopback_url(raw_origin)
+
+        problems: list[str] = []
+        if not self.GEMINI_API_KEY:
+            problems.append("GEMINI_API_KEY is empty")
+        if not self.DJANGO_BACKEND_URL or _is_loopback_url(self.DJANGO_BACKEND_URL):
+            problems.append(
+                f"DJANGO_BACKEND_URL is empty or still points at a loopback host ({self.DJANGO_BACKEND_URL!r})"
+            )
+        if not self.REDIS_URL or _is_loopback_url(self.REDIS_URL):
+            problems.append(
+                f"REDIS_URL is empty or still points at a loopback host ({self.REDIS_URL!r})"
+            )
+        if not self.BACKEND_CORS_ORIGINS or all(_is_loopback_origin(origin) for origin in self.BACKEND_CORS_ORIGINS):
+            problems.append(
+                "BACKEND_CORS_ORIGINS is empty or contains only loopback origins "
+                f"({self.BACKEND_CORS_ORIGINS!r}) -- a real production frontend origin must be set"
+            )
+
+        if problems:
+            raise ValueError(
+                "Refusing to start with ENVIRONMENT=production and incomplete configuration: "
+                + "; ".join(problems)
+                + ". Set these via real environment variables (or the hosting dashboard) before deploying."
+            )
+        return self
+
     @field_validator("BACKEND_CORS_ORIGINS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, value: Any) -> list[str]:

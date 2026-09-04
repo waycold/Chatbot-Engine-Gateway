@@ -6,6 +6,8 @@ import logging
 import secrets
 from typing import Any, Optional
 
+from cachetools import TTLCache
+
 try:
     import redis.asyncio as aioredis
     REDIS_AVAILABLE = True
@@ -17,37 +19,75 @@ from app.core.config import settings
 
 logger = logging.getLogger("ai_gateway.memory")
 
+# Upper bound on distinct sessions the in-memory fallback store holds at once. A
+# sustained Redis outage in a long-running 24/7 process must not be able to grow this
+# store without limit just because many distinct session_ids came through -- this is a
+# safety net for a total outage, not a hot-path tuning knob, so it is deliberately
+# generous (each entry is a small dict: a short message list plus one hash string).
+FALLBACK_STORE_MAX_SESSIONS = 1000
+
 
 class InMemoryFallbackStore:
-    """In-memory session history store used as fallback when Redis is unavailable."""
+    """In-memory session history store used as fallback when Redis is unavailable.
 
-    def __init__(self, max_items_per_session: int = 50) -> None:
-        self._store: dict[str, list[dict[str, Any]]] = {}
-        # Session-history-IDOR-fix ownership records: session_id -> sha256(owner token).
-        # Parity store for `RedisMemoryService`'s Redis-backed owner records (see
-        # `ensure_session_owner` / `verify_session_owner`) so ownership enforcement on
-        # GET/DELETE /chat/history/{session_id} keeps working, degraded but correct,
-        # when Redis is unreachable -- same tradeoff `_store` above already makes.
-        self._owners: dict[str, str] = {}
+    Bounded two ways: a per-session message cap (`max_items_per_session`, unchanged
+    from before) AND a store-wide TTL + size bound (`max_sessions`,
+    `session_ttl_seconds`, via `cachetools.TTLCache`) across DISTINCT sessions, so a
+    sustained Redis outage in a long-running 24/7 process cannot grow this store
+    without limit.
+
+    A session's message history and its ownership record (the session-history-IDOR-fix
+    credential set by `ensure_owner` -- see `RedisMemoryService.ensure_session_owner`)
+    are deliberately stored in the SAME cache entry, keyed by `session_id`, so they
+    expire and get evicted TOGETHER: an owner record outliving its history, or the
+    reverse, would leave ownership enforcement on GET/DELETE /chat/history/{session_id}
+    in an inconsistent state.
+    """
+
+    def __init__(
+        self,
+        max_items_per_session: int = 50,
+        max_sessions: int = FALLBACK_STORE_MAX_SESSIONS,
+        session_ttl_seconds: Optional[float] = None,
+    ) -> None:
+        ttl = float(session_ttl_seconds) if session_ttl_seconds is not None else float(settings.SESSION_TTL_SECONDS)
+        # Each entry: {"messages": list[dict], "owner": Optional[str]}. Bundling both
+        # under one key is what guarantees they evict/expire as a single unit.
+        self._sessions: "TTLCache[str, dict[str, Any]]" = TTLCache(maxsize=max_sessions, ttl=ttl)
         self._max_items = max_items_per_session
+
+    def _get_or_create_session(self, session_id: str) -> dict[str, Any]:
+        """Returns the bundled record for `session_id`, creating (and TTL-stamping) it
+        if this is the first time it is seen -- or if it had already expired/evicted."""
+        record = self._sessions.get(session_id)
+        if record is None:
+            record = {"messages": [], "owner": None}
+            self._sessions[session_id] = record
+        return record
 
     def get_history(self, session_id: str, limit: int = 10) -> list[dict[str, Any]]:
         """Retrieves the most recent messages for a session."""
-        history = self._store.get(session_id, [])
+        record = self._sessions.get(session_id)
+        history = record["messages"] if record is not None else []
         return history[-limit:] if limit > 0 else history
 
     def add_message(self, session_id: str, message: dict[str, Any]) -> None:
-        """Appends a message to the in-memory session history."""
-        if session_id not in self._store:
-            self._store[session_id] = []
-        self._store[session_id].append(message)
-        if len(self._store[session_id]) > self._max_items:
-            self._store[session_id] = self._store[session_id][-self._max_items:]
+        """Appends a message to the in-memory session history.
+
+        Re-assigns the cache entry after mutating it so its TTL slides forward on every
+        write, mirroring the real Redis path's `expire()`-on-every-`add_message` policy
+        (see `RedisMemoryService.add_message`): an actively-used session should not
+        expire out from under an ongoing conversation just because it started long ago.
+        """
+        record = self._get_or_create_session(session_id)
+        record["messages"].append(message)
+        if len(record["messages"]) > self._max_items:
+            record["messages"] = record["messages"][-self._max_items:]
+        self._sessions[session_id] = record
 
     def clear(self, session_id: str) -> None:
         """Clears memory (history AND ownership record) for a specific session."""
-        self._store.pop(session_id, None)
-        self._owners.pop(session_id, None)
+        self._sessions.pop(session_id, None)
 
     def ensure_owner(self, session_id: str, token_hash: str) -> bool:
         """Sets `session_id`'s owner hash only if it has none yet ("first write wins").
@@ -60,14 +100,17 @@ class InMemoryFallbackStore:
             True if this call created the record (session_id was ownerless before),
             False if a record already existed (this call changed nothing).
         """
-        if session_id in self._owners:
+        record = self._get_or_create_session(session_id)
+        if record["owner"] is not None:
             return False
-        self._owners[session_id] = token_hash
+        record["owner"] = token_hash
+        self._sessions[session_id] = record  # slide the TTL, same reasoning as add_message
         return True
 
     def verify_owner(self, session_id: str, token_hash: str) -> bool:
         """True only if `token_hash` matches the stored hash for `session_id`."""
-        stored = self._owners.get(session_id)
+        record = self._sessions.get(session_id)
+        stored = record["owner"] if record is not None else None
         return stored is not None and secrets.compare_digest(stored, token_hash)
 
 
@@ -78,11 +121,20 @@ class RedisMemoryService:
     Features automatic in-memory fallback for local development or connection failures.
     """
 
-    def __init__(self, redis_url: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        redis_url: Optional[str] = None,
+        fallback_max_sessions: Optional[int] = None,
+    ) -> None:
         self.redis_url = redis_url or settings.REDIS_URL
         self.default_ttl = settings.SESSION_TTL_SECONDS
         self._redis_client: Optional[Any] = None
-        self._fallback_store = InMemoryFallbackStore()
+        # `fallback_max_sessions` is a constructor override purely for tests that need
+        # to prove eviction happens without processing `FALLBACK_STORE_MAX_SESSIONS`
+        # real sessions; production code always takes the module default.
+        self._fallback_store = InMemoryFallbackStore(
+            max_sessions=fallback_max_sessions if fallback_max_sessions is not None else FALLBACK_STORE_MAX_SESSIONS,
+        )
 
     @property
     def is_connected(self) -> bool:
@@ -199,10 +251,10 @@ class RedisMemoryService:
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
-        # Always update fallback store for consistency
-        self._fallback_store.add_message(session_id, item)
-
         if self._redis_client is None:
+            # Genuinely degraded (no Redis client at all): the fallback store IS the
+            # session history.
+            self._fallback_store.add_message(session_id, item)
             return
 
         key = self._get_key(session_id)
@@ -220,6 +272,12 @@ class RedisMemoryService:
                     await self._redis_client.expire(key, key_ttl)
         except Exception as exc:
             logger.warning("Failed to persist message to Redis key %s: %s", key, exc)
+            # Genuinely degraded (Redis is configured but the write just failed): mirror
+            # into the fallback store so this message is not lost outright. This is the
+            # ONLY other path that writes here -- a healthy Redis write above must NOT
+            # also mirror, or the fallback store would grow unbounded across every
+            # session in a normal, fully-healthy long-running process.
+            self._fallback_store.add_message(session_id, item)
 
     async def ensure_session_owner(self, session_id: str) -> Optional[str]:
         """Mints and persists an ownership credential the FIRST time `session_id` is
