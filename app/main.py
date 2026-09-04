@@ -5,10 +5,14 @@ from typing import AsyncGenerator
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 from app.agents.dispatcher import get_agent_dispatcher
 from app.api.v1.chat import router as chat_router
 from app.api.v1.internal_embeddings import router as internal_embeddings_router
+from app.api.v1.internal_search import router as internal_search_router
 from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.schemas.payload import HealthResponse
 from app.services.django_api import get_django_api_service
 from app.services.llm_client import get_llm_service
@@ -70,9 +74,21 @@ def create_application() -> FastAPI:
             max_age=86400,
         )
 
+    # Rate limiting (POST /chat, POST /chat/stream -- see app/core/rate_limit.py).
+    # `limiter` is a module-level singleton because the `@limiter.limit(...)`
+    # decorators in app/api/v1/chat.py bind to it at import time, well before this
+    # factory ever runs -- constructing a new Limiter here would not be the object
+    # those decorators reference. This wiring only needs to (a) expose it via
+    # `app.state.limiter`, which slowapi's own exception handler reads to attach
+    # X-RateLimit-* headers to the 429 response, and (b) translate the
+    # RateLimitExceeded it raises into that response.
+    application.state.limiter = limiter
+    application.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
     # Register API Routers
     application.include_router(chat_router, prefix=settings.API_V1_STR)
     application.include_router(internal_embeddings_router, prefix=settings.API_V1_STR)
+    application.include_router(internal_search_router, prefix=settings.API_V1_STR)
 
     # --- Keep-Alive & Health Check Endpoints ---
     @application.get(
@@ -107,7 +123,12 @@ def create_application() -> FastAPI:
         status_code=status.HTTP_200_OK,
         tags=["Health & Monitoring"],
         summary="Detailed Health Check",
-        description="Verifies operational status of downstream dependencies (Redis, Django backend).",
+        description=(
+            "Verifies operational status of downstream dependencies (Redis, Django backend, "
+            "and Gemini credential configuration). Intended for human/monitoring consumption "
+            "(e.g. the keep-alive workflow's Step Summary), not as Render's own "
+            "healthCheckPath -- see render.yaml for that reasoning."
+        ),
     )
     async def health_details() -> HealthResponse:
         memory_service = get_memory_service()
@@ -115,8 +136,13 @@ def create_application() -> FastAPI:
 
         redis_ok = await memory_service.health_check()
         django_ok = await django_service.health_check()
+        # Configuration-presence check only -- never spend a real Gemini API call on a
+        # health check.
+        gemini_ok = bool(settings.GEMINI_API_KEY)
 
-        overall_status = "ok" if (redis_ok or django_ok) else "degraded"
+        # AND, not OR: any one dependency being down (or Gemini being unconfigured) is a
+        # real degradation, not something masked by another dependency happening to be up.
+        overall_status = "ok" if (redis_ok and django_ok and gemini_ok) else "degraded"
 
         return HealthResponse(
             status=overall_status,
@@ -125,6 +151,7 @@ def create_application() -> FastAPI:
             version=settings.VERSION,
             redis_healthy=redis_ok,
             django_healthy=django_ok,
+            gemini_configured=gemini_ok,
         )
 
     @application.get(

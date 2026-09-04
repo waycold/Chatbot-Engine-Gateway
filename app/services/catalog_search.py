@@ -14,6 +14,56 @@ from app.services.embeddings import get_embedding_service
 logger = logging.getLogger("ai_gateway.catalog_search")
 
 
+# ==============================================================================
+# In-process degradation counters (Fase 2 remediation)
+# ==============================================================================
+# A simple module-level counter, not a distributed metric store: this service runs as a
+# single instance today, so the only requirement is that a real vector-engine outage
+# becomes queryable instead of living only in `logger.warning()` calls that nobody reads
+# until they go digging through logs. Reset on every process restart by design -- this is
+# a "since this instance came up" counter, not a durable metric.
+_SEARCH_OUTCOME_COUNTS: dict[str, int] = {
+    "vector_success": 0,
+    "lexical_degraded": 0,
+    "error": 0,
+}
+
+# Maps the `status` field of a `semantic_catalog_search_with_fallback` result to one of
+# the three buckets above. Any status this map has never seen (there should not be one)
+# is dropped rather than silently miscounted.
+_OUTCOME_STATUS_TO_BUCKET: dict[str, str] = {
+    "success": "vector_success",
+    "degraded": "lexical_degraded",
+    "error": "error",
+}
+
+
+def _record_search_outcome(outcome_status: Optional[str]) -> None:
+    """Increments the in-process counter bucket matching a search result's status.
+
+    Args:
+        outcome_status: The `status` field of the dict `semantic_catalog_search_with_fallback`
+            is about to return (`"success"`, `"degraded"`, or `"error"`).
+    """
+    bucket = _OUTCOME_STATUS_TO_BUCKET.get(str(outcome_status))
+    if bucket is None:
+        logger.debug("Unrecognized search outcome status for stats counter: %r", outcome_status)
+        return
+    _SEARCH_OUTCOME_COUNTS[bucket] += 1
+
+
+def get_search_outcome_stats() -> dict[str, int]:
+    """Returns a snapshot of the in-process RAG degradation counters.
+
+    Returns:
+        A dict with `vector_success`, `lexical_degraded`, `error`, and `total` counts,
+        accumulated since this process started.
+    """
+    snapshot = dict(_SEARCH_OUTCOME_COUNTS)
+    snapshot["total"] = sum(snapshot.values())
+    return snapshot
+
+
 async def _lexical_degrade(
     django_service: Any,
     query: str,
@@ -30,7 +80,7 @@ async def _lexical_degrade(
     Args:
         django_service: The Django API service (real or injected mock).
         query: Text to search with the keyword engine.
-        reason: Short Spanish explanation shown in `degraded_reason`.
+        reason: Short English explanation shown in `degraded_reason`.
         top_k: Maximum number of items to return.
         min_price: Inclusive lower price bound.
         max_price: Inclusive upper price bound.
@@ -63,12 +113,12 @@ async def _lexical_degrade(
         logger.error("Lexical fallback also failed for query '%s': %s", query, exc)
         return {
             "status": "error",
-            "error": f"Búsqueda no disponible temporalmente: {exc}",
+            "error": f"Search temporarily unavailable: {exc}",
             "items": [],
         }
 
 
-async def semantic_catalog_search_with_fallback(
+async def _semantic_catalog_search_with_fallback_impl(
     query: str,
     top_k: int = 8,
     min_price: Optional[float] = None,
@@ -107,7 +157,7 @@ async def semantic_catalog_search_with_fallback(
     if not query or not query.strip():
         return {
             "status": "error",
-            "error": "La consulta de búsqueda está vacía.",
+            "error": "Search query is empty.",
             "items": [],
         }
 
@@ -119,7 +169,7 @@ async def semantic_catalog_search_with_fallback(
         query_vector = await embedder.embed_query(clean_query)
     except Exception as exc:
         logger.warning("Query embedding failed for '%s': %s. Degrading to lexical search.", clean_query, exc)
-        degraded_reason = "No se pudo generar el embedding de la consulta; se usó búsqueda por palabras clave."
+        degraded_reason = "Could not generate query embedding; keyword search was used."
         return await _lexical_degrade(
             django_service=django,
             query=clean_query,
@@ -149,19 +199,18 @@ async def semantic_catalog_search_with_fallback(
         # A non-success status is a failure too, not just a raised exception.
         if result.get("status") != "success":
             degraded_reason = (
-                "La búsqueda vectorial respondió con estado "
-                f"'{result.get('status')}'; se usó búsqueda por palabras clave."
+                f"Vector search returned status '{result.get('status')}'; keyword search was used."
             )
         else:
             return result
     except Exception as exc:
         logger.warning("Vector search failed for '%s': %s. Degrading to lexical search.", clean_query, exc)
-        degraded_reason = "El motor vectorial no está disponible; se usó búsqueda por palabras clave."
+        degraded_reason = "Vector engine is not available; keyword search was used."
 
     return await _lexical_degrade(
         django_service=django,
         query=clean_query,
-        reason=degraded_reason or "Búsqueda vectorial no disponible.",
+        reason=degraded_reason or "Vector search not available.",
         top_k=top_k,
         min_price=min_price,
         max_price=max_price,
@@ -169,6 +218,61 @@ async def semantic_catalog_search_with_fallback(
         brand=brand,
         in_stock_only=in_stock_only,
     )
+
+
+async def semantic_catalog_search_with_fallback(
+    query: str,
+    top_k: int = 8,
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    category: Optional[str] = None,
+    brand: Optional[str] = None,
+    in_stock_only: bool = True,
+    embedding_service: Optional[Any] = None,
+    django_service: Optional[Any] = None,
+) -> dict[str, Any]:
+    """Searches the catalog with pgvector, degrading to lexical search on any failure.
+
+    Thin public wrapper around `_semantic_catalog_search_with_fallback_impl`: the only
+    thing it adds is recording the outcome (vector success / lexical degradation / total
+    failure) in the in-process stats counter exposed by `get_search_outcome_stats` and,
+    via GET /api/v1/internal/search/stats, to operators. Wrapping once here -- rather
+    than instrumenting every `return` inside the implementation -- means a future new
+    return path in the implementation cannot silently skip being counted.
+
+    Args:
+        query: The natural language text the user typed.
+        top_k: Maximum number of items to return.
+        min_price: Inclusive lower price bound.
+        max_price: Inclusive upper price bound.
+        category: Category filter.
+        brand: Brand filter.
+        in_stock_only: When True, only returns items with available stock.
+        embedding_service: Injectable embedding service (defaults to the singleton).
+        django_service: Injectable Django API service (defaults to the singleton).
+
+    Returns:
+        The vector search response on success (`status="success"`), the lexical
+        response tagged `status="degraded"` when the vector path failed, or
+        `{"status": "error", "error": ..., "items": []}` when both engines failed.
+        Items are passed through untouched: the canonical contract (`id`, `title`,
+        `slug`, `price`, `stock`, `brand`, `category`) is shaped once inside
+        `django_api._shape_catalog_item` and never remapped here.
+        This function never raises.
+    """
+    result = await _semantic_catalog_search_with_fallback_impl(
+        query=query,
+        top_k=top_k,
+        min_price=min_price,
+        max_price=max_price,
+        category=category,
+        brand=brand,
+        in_stock_only=in_stock_only,
+        embedding_service=embedding_service,
+        django_service=django_service,
+    )
+    _record_search_outcome(result.get("status") if isinstance(result, dict) else None)
+    return result
 
 
 async def find_similar_products_with_fallback(
@@ -206,19 +310,18 @@ async def find_similar_products_with_fallback(
 
         if result.get("status") != "success":
             degraded_reason = (
-                "El motor de similitud respondió con estado "
-                f"'{result.get('status')}'; se usó búsqueda por palabras clave."
+                f"Similarity engine returned status '{result.get('status')}'; keyword search was used."
             )
         else:
             return result
     except Exception as exc:
         logger.warning("Vector similarity failed for item %s: %s. Degrading to lexical search.", item_id, exc)
-        degraded_reason = "El motor de similitud vectorial no está disponible; se usó búsqueda por palabras clave."
+        degraded_reason = "Vector similarity engine is not available; keyword search was used."
 
     # Seed the lexical query with the reference product's own title. `title` is the
     # canonical field (Django's own); `name` is only read as the deprecated mirror, for
     # payloads produced before the canonical catalog contract landed.
-    seed_query = f"producto {item_id}"
+    seed_query = f"product {item_id}"
     try:
         verification = await django.verify_items(item_ids=[item_id])
         items = verification.get("items") or [] if isinstance(verification, dict) else []
@@ -232,7 +335,7 @@ async def find_similar_products_with_fallback(
     degraded = await _lexical_degrade(
         django_service=django,
         query=seed_query,
-        reason=degraded_reason or "Similitud vectorial no disponible.",
+        reason=degraded_reason or "Vector similarity not available.",
         top_k=top_k,
         in_stock_only=exclude_out_of_stock,
     )

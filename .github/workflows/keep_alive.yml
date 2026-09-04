@@ -52,8 +52,11 @@ jobs:
 
       # Reuses this 10-minute cron instead of adding a second schedule: it bounds pgvector
       # index staleness at ~10 minutes even when Django's /wake webhook is lost to a cold
-      # start. Never allowed to fail the job — an embeddings hiccup must not be reported
-      # as the gateway being down.
+      # start. `continue-on-error: true` keeps this from failing the overall job — an
+      # embeddings hiccup must not be reported as the gateway being down — but the step
+      # itself is still allowed to report failed (a distinct red icon in the Actions UI)
+      # when the run was not clean, so the hiccup is actually observable instead of
+      # requiring someone to go read raw logs.
       - name: Drain Pending Embeddings Outbox
         id: embeddings
         if: always()
@@ -74,6 +77,74 @@ jobs:
           echo "HTTP status: $HTTP_CODE"
           cat /tmp/embeddings_response.json 2>/dev/null || true
           echo ""
+
+          BODY=$(cat /tmp/embeddings_response.json 2>/dev/null || echo '{}')
+          # `jq -r '... // fallback'` never crashes the step on a non-JSON or empty body --
+          # it just yields the fallback on the right of `//`, so a malformed response is
+          # still reported as a failure below instead of aborting the step with a parse error.
+          RUN_STATUS=$(echo "$BODY" | jq -r '.status // "unknown"' 2>/dev/null || echo "unknown")
+          PROCESSED=$(echo "$BODY" | jq -r '.processed // 0' 2>/dev/null || echo "0")
+          FAILED=$(echo "$BODY" | jq -r '.failed // 0' 2>/dev/null || echo "0")
+          TOTAL=$(echo "$BODY" | jq -r '.total // 0' 2>/dev/null || echo "0")
+          echo "run_status=$RUN_STATUS" >> $GITHUB_OUTPUT
+          echo "processed=$PROCESSED" >> $GITHUB_OUTPUT
+          echo "failed=$FAILED" >> $GITHUB_OUTPUT
+          echo "total=$TOTAL" >> $GITHUB_OUTPUT
+          echo "Parsed: status=$RUN_STATUS processed=$PROCESSED failed=$FAILED total=$TOTAL"
+
+          if [[ "$HTTP_CODE" -lt 200 || "$HTTP_CODE" -ge 300 ]]; then
+            echo "::error::Embeddings drain returned HTTP $HTTP_CODE."
+            exit 1
+          fi
+          if [[ "$RUN_STATUS" != "success" ]]; then
+            echo "::error::Embeddings drain reported status '$RUN_STATUS' (expected 'success')."
+            exit 1
+          fi
+          if [[ "$FAILED" -gt 0 ]]; then
+            echo "::error::Embeddings drain had $FAILED failed task(s) out of $TOTAL."
+            exit 1
+          fi
+          exit 0
+
+      # A second, independent dependency check (Redis / Django / Gemini) surfaced
+      # explicitly in the Step Summary. Deliberately NOT folded into the lightweight
+      # "/health" ping above: /health is intentionally superficial (see app/main.py) so it
+      # stays a reliable, zero-dependency anti-hibernation signal, while this step calls
+      # the deep "/health/details" endpoint purely for observability, without ever
+      # gating whether the ping itself is considered to have succeeded.
+      - name: Check Deep Dependency Health
+        id: deephealth
+        if: always()
+        continue-on-error: true
+        env:
+          DEFAULT_URL: ${{ secrets.GATEWAY_URL || vars.GATEWAY_URL || 'https://ai-agent-gateway-sued.onrender.com' }}
+          INPUT_URL: ${{ github.event.inputs.gateway_url }}
+        run: |
+          TARGET_URL="${INPUT_URL:-$DEFAULT_URL}"
+          echo "Checking deep dependency health at: $TARGET_URL/health/details"
+          HTTP_CODE=$(curl -sS -o /tmp/health_details_response.json -w '%{http_code}' \
+            "$TARGET_URL/health/details" \
+            --max-time 15 || echo "000")
+          echo "http_code=$HTTP_CODE" >> $GITHUB_OUTPUT
+          echo "HTTP status: $HTTP_CODE"
+          cat /tmp/health_details_response.json 2>/dev/null || true
+          echo ""
+
+          BODY=$(cat /tmp/health_details_response.json 2>/dev/null || echo '{}')
+          OVERALL=$(echo "$BODY" | jq -r '.status // "unknown"' 2>/dev/null || echo "unknown")
+          REDIS_OK=$(echo "$BODY" | jq -r '.redis_healthy // false' 2>/dev/null || echo "false")
+          DJANGO_OK=$(echo "$BODY" | jq -r '.django_healthy // false' 2>/dev/null || echo "false")
+          GEMINI_OK=$(echo "$BODY" | jq -r '.gemini_configured // false' 2>/dev/null || echo "false")
+          echo "overall=$OVERALL" >> $GITHUB_OUTPUT
+          echo "redis_ok=$REDIS_OK" >> $GITHUB_OUTPUT
+          echo "django_ok=$DJANGO_OK" >> $GITHUB_OUTPUT
+          echo "gemini_ok=$GEMINI_OK" >> $GITHUB_OUTPUT
+
+          if [[ "$HTTP_CODE" -lt 200 || "$HTTP_CODE" -ge 300 || "$OVERALL" != "ok" ]]; then
+            echo "::warning::Deep dependency check degraded (HTTP $HTTP_CODE, status=$OVERALL, redis=$REDIS_OK, django=$DJANGO_OK, gemini=$GEMINI_OK)."
+          fi
+          # Never fails the job: `continue-on-error: true` already covers that, but this
+          # step is also purely observational, so it always exits 0 on its own merits.
           exit 0
 
       - name: Publish Health Summary to GitHub Step Summary
@@ -82,5 +153,6 @@ jobs:
           echo "### 🌐 Render Keep-Alive Ping Report" >> $GITHUB_STEP_SUMMARY
           echo "- **Timestamp**: $(date -u +'%Y-%m-%d %H:%M:%S UTC')" >> $GITHUB_STEP_SUMMARY
           echo "- **Status**: ${{ steps.ping.outcome == 'success' && '✅ Online / Active' || '❌ Ping Failed' }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Embeddings Ingestion**: HTTP ${{ steps.embeddings.outputs.http_code }} (non-blocking; keeps the pgvector index at most ~10 min stale)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Embeddings Ingestion**: HTTP ${{ steps.embeddings.outputs.http_code }}, status=${{ steps.embeddings.outputs.run_status }}, processed=${{ steps.embeddings.outputs.processed }}, failed=${{ steps.embeddings.outputs.failed }}/${{ steps.embeddings.outputs.total }} (${{ steps.embeddings.outcome == 'success' && '✅ clean run' || '⚠️ see failed step above -- non-blocking' }}; keeps the pgvector index at most ~10 min stale)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Deep Dependency Health**: overall=${{ steps.deephealth.outputs.overall }} — Redis: ${{ steps.deephealth.outputs.redis_ok == 'true' && '✅' || '❌' }}, Django: ${{ steps.deephealth.outputs.django_ok == 'true' && '✅' || '❌' }}, Gemini configured: ${{ steps.deephealth.outputs.gemini_ok == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Trigger**: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY

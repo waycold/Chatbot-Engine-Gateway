@@ -3,6 +3,8 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 import httpx
+from app import main as main_module
+from app.core.config import settings
 from app.schemas.payload import HealthResponse
 
 
@@ -39,6 +41,121 @@ class TestHealthEndpoint:
         response = sync_client.get("/health")
         assert response.status_code == status.HTTP_200_OK
         assert "application/json" in response.headers.get("content-type", "")
+
+
+class _StubDependencyService:
+    """Minimal async health-check double for Redis/Django stand-ins."""
+
+    def __init__(self, healthy: bool) -> None:
+        self._healthy = healthy
+
+    async def health_check(self) -> bool:
+        return self._healthy
+
+
+class TestHealthDetailsEndpoint:
+    """Test suite for the deep dependency healthcheck endpoint (/health/details).
+
+    These pin down the AND-logic fix: overall status must be "ok" only when Redis,
+    Django, AND a configured Gemini API key are ALL true -- not when any single one of
+    them happens to be healthy (the previous, buggy `redis_ok or django_ok`).
+    """
+
+    def _wire(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        redis_ok: bool,
+        django_ok: bool,
+    ) -> None:
+        """Patches the two singleton getters app.main.health_details() actually calls."""
+        monkeypatch.setattr(main_module, "get_memory_service", lambda: _StubDependencyService(redis_ok))
+        monkeypatch.setattr(main_module, "get_django_api_service", lambda: _StubDependencyService(django_ok))
+
+    def test_all_dependencies_healthy_is_ok(self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Redis + Django + a configured Gemini key together yield overall status 'ok'."""
+        self._wire(monkeypatch, redis_ok=True, django_ok=True)
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", "real-configured-key")
+
+        response = sync_client.get("/health/details")
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert data["status"] == "ok"
+        assert data["redis_healthy"] is True
+        assert data["django_healthy"] is True
+        assert data["gemini_configured"] is True
+        HealthResponse.model_validate(data)
+
+    def test_redis_down_django_up_is_degraded_not_ok(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Regression guard: this is exactly the case the old `or` logic reported as 'ok'."""
+        self._wire(monkeypatch, redis_ok=False, django_ok=True)
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", "real-configured-key")
+
+        response = sync_client.get("/health/details")
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert data["status"] == "degraded"
+        assert data["redis_healthy"] is False
+        assert data["django_healthy"] is True
+
+    def test_django_down_redis_up_is_degraded_not_ok(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Symmetric regression guard for the other half of the old `or` logic."""
+        self._wire(monkeypatch, redis_ok=True, django_ok=False)
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", "real-configured-key")
+
+        response = sync_client.get("/health/details")
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert data["status"] == "degraded"
+        assert data["redis_healthy"] is True
+        assert data["django_healthy"] is False
+
+    def test_missing_gemini_key_is_degraded_even_with_dependencies_up(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Gemini was never checked before this fix; an empty key must now degrade status."""
+        self._wire(monkeypatch, redis_ok=True, django_ok=True)
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+
+        response = sync_client.get("/health/details")
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert data["status"] == "degraded"
+        assert data["redis_healthy"] is True
+        assert data["django_healthy"] is True
+        assert data["gemini_configured"] is False
+
+    def test_all_dependencies_down_is_degraded(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Full outage still reports 'degraded' (never crashes, never reports 'ok')."""
+        self._wire(monkeypatch, redis_ok=False, django_ok=False)
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+
+        response = sync_client.get("/health/details")
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert data["status"] == "degraded"
+        assert data["redis_healthy"] is False
+        assert data["django_healthy"] is False
+        assert data["gemini_configured"] is False
+
+    def test_gemini_configured_field_present_in_openapi_schema(self, sync_client: TestClient) -> None:
+        """The new field is part of the public HealthResponse contract, not an ad hoc key."""
+        response = sync_client.get("/openapi.json")
+        assert response.status_code == status.HTTP_200_OK
+        schema = response.json()
+        health_schema = schema["components"]["schemas"]["HealthResponse"]["properties"]
+        assert "gemini_configured" in health_schema
 
 
 class TestRootEndpoint:

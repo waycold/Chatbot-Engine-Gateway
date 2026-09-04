@@ -15,6 +15,16 @@ services:
     region: oregon
     branch: main
     autoDeploy: true
+    # Deliberately left on the superficial "/health" endpoint rather than the deep
+    # "/health/details" check. Render uses `healthCheckPath` purely to gate when a NEW
+    # deploy starts receiving traffic, and the render.yaml blueprint spec exposes no
+    # configurable timeout/grace-period for it (confirmed against Render's documented
+    # blueprint keys -- there is no such key to set). "/health/details" calls Redis,
+    # Django, and checks the Gemini credential; any one of those being slow or still
+    # cold-starting behind this same deploy would make the health check fail with no way
+    # to grant it extra grace, which would block a legitimate deploy from ever going live.
+    # "/health/details" is exposed instead as a separate, human/monitoring-facing
+    # readiness signal (see .github/workflows/keep_alive.yml's dependency-status step).
     healthCheckPath: /health
 
     # Runtime Environment Variables Configuration

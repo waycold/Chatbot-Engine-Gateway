@@ -22,7 +22,7 @@ class ChatRequest(BaseModel):
         ...,
         description="User input prompt or message to be processed by the agent",
         min_length=1,
-        examples=["¿Podrías mostrarme los servicios disponibles en tu portafolio?"],
+        examples=["Could you show me the available services in your portfolio?"],
     )
     stream: bool = Field(
         default=True,
@@ -46,7 +46,7 @@ class ChatRequest(BaseModel):
             "example": {
                 "agent_id": "portfolio",
                 "session_id": "sess_abc12345",
-                "message": "¿Cuáles son tus proyectos más destacados?",
+                "message": "What are your most notable projects?",
                 "stream": True,
                 "user_token": None,
                 "context": {"source": "portfolio_header"},
@@ -71,7 +71,7 @@ class ChatResponse(BaseModel):
     message: str = Field(
         ...,
         description="AI Agent text response content",
-        examples=["Aquí tienes la información sobre mis proyectos principales..."],
+        examples=["Here is the information about my main projects..."],
     )
     metadata: dict[str, Any] = Field(
         default_factory=dict,
@@ -85,7 +85,7 @@ class ChatResponse(BaseModel):
             "example": {
                 "agent_id": "portfolio",
                 "session_id": "sess_abc12345",
-                "message": "Cuento con amplia experiencia en Python, FastAPI, Django y arquitecturas de microservicios.",
+                "message": "I have extensive experience in Python, FastAPI, Django, and microservice architectures.",
                 "metadata": {
                     "model": "gemini-3.7-flash",
                     "intent": "portfolio_skills",
@@ -102,7 +102,7 @@ class StreamTokenChunk(BaseModel):
     token: str = Field(
         default="",
         description="Text token chunk yielded by the LLM stream",
-        examples=["Hola"],
+        examples=["Hello"],
     )
     agent_id: str = Field(
         ...,
@@ -134,7 +134,7 @@ class AgentInfo(BaseModel):
     description: str = Field(
         ...,
         description="Agent specialization description",
-        examples=["Responde sobre CV, experiencia, habilidades y proyectos."],
+        examples=["Answers questions about CV, experience, skills, and projects."],
     )
     capabilities: list[str] = Field(
         default_factory=list,
@@ -153,7 +153,7 @@ class MessageHistoryItem(BaseModel):
     """Individual conversation turn record stored in session memory."""
 
     role: str = Field(..., description="Message role: 'user', 'model', or 'system'", examples=["user"])
-    content: str = Field(..., description="Text content of the message", examples=["Hola"])
+    content: str = Field(..., description="Text content of the message", examples=["Hello"])
     timestamp: str = Field(..., description="ISO 8601 timestamp of message creation")
 
 
@@ -187,4 +187,11 @@ class HealthResponse(BaseModel):
     django_healthy: Optional[bool] = Field(
         default=None,
         description="Status of Django monolith connectivity (populated only in detailed checks)",
+    )
+    gemini_configured: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Whether a non-empty GEMINI_API_KEY is configured (populated only in detailed "
+            "checks). This is a configuration-presence check, not a live call to Gemini."
+        ),
     )
