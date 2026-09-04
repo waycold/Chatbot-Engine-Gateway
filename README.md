@@ -57,7 +57,7 @@ flowchart TD
 
     subgraph Gateway["⚡ FastAPI AI Agent Gateway (Microservice)"]
         direction TB
-        Security["🔐 Security Layer (CORS + X-Internal-Secret Header)"]
+        Security["🔐 Security Layer (CORS + Rate Limiting + X-Internal-Secret for internal routes)"]
         Router["🔀 Intent Classifier & Dispatcher"]
         
         subgraph Agents["🤖 Specialized AI Agents"]
@@ -182,7 +182,7 @@ The agent-side dict derived from it — published into a request-scoped ContextV
 
 **Why the SQL console is excluded from the e-commerce agent rather than merely discouraged**: the RAG pipeline will ingest user-generated review text. A review body is an injection vector that reaches the model without the attacker ever joining the conversation. Prompt-level rules do not survive that threat model; structural unreachability does.
 
-Beyond routing, `AnalyticsAgent.get_context_augmentation` also gates its own eager SQL branch on `_is_staff()`: a non-staff request never reaches the sandbox at all and receives an explicit `Acceso denegado` payload instead. All other analytics branches (inventory, margins, funnel, reviews, segmentation, sales, general KPIs) remain open — they are read-only aggregates.
+Beyond routing, `AnalyticsAgent.get_context_augmentation` also gates its own eager SQL branch on `_is_staff()`: a non-staff request never reaches the sandbox at all and receives an explicit `Access denied` payload instead. All other analytics branches (inventory, margins, funnel, reviews, segmentation, sales, general KPIs) remain open — they are read-only aggregates.
 
 ---
 
@@ -225,8 +225,8 @@ Each task is isolated in its own `try/except`: a poison record is reported via `
 | Setting | Applies to | Why it exists |
 | :--- | :--- | :--- |
 | `EMBEDDING_INPUT_MAX_CHARS` (6000) | The text being **embedded** — product copy on ingestion, the user's query on search. | Defensive cap under the primary model's 8192-token input. |
-| `EMBEDDING_FALLBACK_MAX_CHARS` (4500) | Same text when the **fallback** model is used. | That model accepts only 2048 tokens. 4500 ≈ 2.2 chars/token, which is what accented Spanish product copy actually costs — not the 3 chars/token rule of thumb inherited from English. |
-| `PROMPT_CONTEXT_MAX_CHARS` (24000) | The grounding block injected into a **chat prompt**. | Chat models accept far larger inputs than embedding models, so this is a separate budget. `BaseAgent.build_conversation_contents` enforces it and appends a visible `[...contexto truncado por límite de tamaño...]` marker; the user's own message is never truncated. |
+| `EMBEDDING_FALLBACK_MAX_CHARS` (4500) | Same text when the **fallback** model is used. | That model accepts only 2048 tokens. 4500 ≈ 2.2 chars/token, which is what accented product copy actually costs — not the 3 chars/token rule of thumb inherited from English. |
+| `PROMPT_CONTEXT_MAX_CHARS` (24000) | The grounding block injected into a **chat prompt**. | Chat models accept far larger inputs than embedding models, so this is a separate budget. `BaseAgent.build_conversation_contents` enforces it and appends a visible `[...context truncated due to size limit...]` marker; the user's own message is never truncated. |
 
 The character caps stand in for token limits because a deterministic slice costs no CPU, no dependency and no extra round trip on the hot retrieval path — a trade that only holds if the ratio behind them is measured. Recalibrate with [`scripts/calibrate_token_ratio.py`](file:///scripts/calibrate_token_ratio.py), which counts real tokens over real catalog text with the Gemini tokenizer and prints the value to write into `app/core/config.py`. Run it manually and rarely (after a large catalog import, or after switching embedding models); nothing reads it at runtime.
 
@@ -283,7 +283,7 @@ The microservice integrates the official `google-genai` Python SDK with support 
 
 ## ⚙️ Automation & Production Resilience
 
-### 1. ⏱️ Anti-Hibernación Keep-Alive Engine
+### 1. ⏱️ Anti-Hibernation Keep-Alive Engine
 To optimize cloud infrastructure costs on serverless or eco-tier hosting (e.g., Render Free/Eco tier with 15-minute idle spin-down):
 - **Automated CI/CD Workflow**: [`.github/workflows/keep_alive.yml`](file:///.github/workflows/keep_alive.yml) triggers health probes every 10 minutes.
 - **Piggybacked Embeddings Drain**: the same job then calls `POST /api/v1/internal/embeddings/process-pending` (60s cap, `continue-on-error`), reusing the existing schedule instead of adding a second cron. This bounds pgvector index staleness at ~10 minutes even if Django's `/wake` webhook is lost to a cold start, and an embeddings hiccup never marks the keep-alive job as failed.
@@ -304,18 +304,21 @@ If Redis encounters network partitions or downtime, the gateway seamlessly falls
 ### Primary Endpoints
 
 | Method | Endpoint | Description | Auth |
-| :--- | :--- | :--- | :---: |
-| `POST` | `/api/v1/chat/stream` | Real-time conversational streaming (**Server-Sent Events**). | `X-Internal-Secret` (optional in dev) |
-| `POST` | `/api/v1/chat` | Standard synchronous chat completion (Full JSON response). | `X-Internal-Secret` (optional in dev) |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/chat/stream` | Real-time conversational streaming (**Server-Sent Events**). | Public — rate limited (20 req/min per session, 60 req/min per IP) |
+| `POST` | `/api/v1/chat` | Standard synchronous chat completion (Full JSON response). | Public — rate limited (20 req/min per session, 60 req/min per IP) |
 | `GET` | `/api/v1/chat/agents` | Metadata and capability descriptors for all registered agents. | Public |
-| `GET` | `/api/v1/chat/history/{session_id}` | Retrieves conversational message history for a session. | Public |
-| `DELETE`| `/api/v1/chat/history/{session_id}` | Clears conversation memory for a specific session ID. | Public |
+| `GET` | `/api/v1/chat/history/{session_id}` | Retrieves conversational message history for a session. | Ownership cookie (`chat_session_owner`, issued on first use of a session) |
+| `DELETE`| `/api/v1/chat/history/{session_id}` | Clears conversation memory for a specific session ID. | Ownership cookie (`chat_session_owner`, issued on first use of a session) |
 | `GET` | `/health` | Ultralight healthcheck (zero external dependency calls). | Public |
-| `GET` | `/health/details` | Deep dependency check (verifies Redis and Django connectivity). | Public |
+| `GET` | `/health/details` | Deep dependency check (verifies Redis, Django, and Gemini-key connectivity/config). | Public |
 | `GET` | `/ping` | Minimal latency validation endpoint returning `{"ping": "pong"}`. | Public |
 | `POST` | `/api/v1/internal/embeddings/wake` | Queues an embeddings ingestion run and returns `202` immediately. | `X-Internal-Secret` (**required**) |
 | `POST` | `/api/v1/internal/embeddings/process-pending` | Drains one embeddings batch synchronously and returns the run summary. | `X-Internal-Secret` (**required**) |
 | `GET` | `/api/v1/internal/embeddings/status` | Current embeddings outbox depth and active model. | `X-Internal-Secret` (**required**) |
+| `GET` | `/api/v1/internal/search/stats` | RAG degradation counters (vector success vs. lexical fallback vs. error). | `X-Internal-Secret` (**required**) |
+
+`/chat` and `/chat/stream` are intentionally public (they back an embeddable, unauthenticated chat widget) — the abuse/cost control is real rate limiting (`slowapi`, keyed primarily by session identity with a per-IP backstop; see `RATE_LIMIT_CHAT_PER_MINUTE` / `RATE_LIMIT_CHAT_PER_MINUTE_PER_IP` in `app/core/config.py`), not a shared secret. `/chat/history/{session_id}` is a separate concern: on first use of a `session_id`, the server mints an unguessable ownership credential and returns it as an `HttpOnly` cookie; reading or clearing that session's history later requires presenting the same cookie — a missing or mismatched one returns `404` without revealing whether the session exists.
 
 ### SSE Event Contract (`POST /api/v1/chat/stream`)
 
@@ -323,19 +326,19 @@ The token / completion contract is unchanged; two **additive** named events are 
 
 ```text
 event: tool_start
-data: {"tool": "semantic_catalog_search", "label": "Buscando en el catálogo...", "agent_id": "ecommerce", "session_id": "sess_abc12345"}
+data: {"tool": "semantic_catalog_search", "label": "Searching catalog...", "agent_id": "ecommerce", "session_id": "sess_abc12345"}
 
 event: tool_end
 data: {"tool": "semantic_catalog_search", "ok": true, "agent_id": "ecommerce", "session_id": "sess_abc12345"}
 
-data: {"token": "Tenemos ", "agent_id": "ecommerce", "session_id": "sess_abc12345", "done": false}
+data: {"token": "We have ", "agent_id": "ecommerce", "session_id": "sess_abc12345", "done": false}
 
 data: {"token": "", "agent_id": "ecommerce", "session_id": "sess_abc12345", "done": true, "metadata": {...}}
 
 data: [DONE]
 ```
 
-Tokens and progress events are multiplexed onto a single queue with one consumer, so ordering is deterministic and there is no interleaving race. The `label` is a human-readable Spanish string from `TOOL_PROGRESS_LABELS`.
+Tokens and progress events are multiplexed onto a single queue with one consumer, so ordering is deterministic and there is no interleaving race. The `label` is a human-readable string from `TOOL_PROGRESS_LABELS`.
 
 ---
 
@@ -420,7 +423,7 @@ The repository provides automated Infrastructure-as-Code (IaC) via **Render Blue
 1. In your [Render Dashboard](https://dashboard.render.com/), click **New + > Blueprint**.
 2. Connect this repository. Render will automatically parse `render.yaml` and provision the Docker web service.
 3. Provide your environment secrets (`GEMINI_API_KEY`, `REDIS_URL`, etc.) under the **Environment** tab.
-4. Continuous Deployment is active: every `git push` to `main` executes a zero-downtime rolling update.
+4. Continuous Deployment is active: every `git push` to `main` triggers an automatic deploy. Note: `render.yaml` pins the free plan (`plan: free`), which does not support Render's zero-downtime rolling updates — each deploy has a brief downtime window while the new instance starts and passes its healthcheck. A scheduled GitHub Action (`.github/workflows/keep_alive.yml`) pings the service every 10 minutes to prevent the free tier's idle spin-down between real deploys.
 
 ---
 
