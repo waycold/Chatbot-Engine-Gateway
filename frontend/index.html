@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Interfaz moderna para el Chatbot de IA y Gateway Multi-Agente con streaming en tiempo real y módulo de Analytics Corporativo.">
+  <meta name="description" content="Modern interface for AI Chatbot and Multi-Agent Gateway with real-time streaming and Corporate Analytics module.">
   <title>AI Agent Gateway | Chatbot & Analytics</title>
   
   <!-- Google Fonts: Inter & JetBrains Mono -->
@@ -37,7 +37,7 @@
 
       <!-- Center: Dedicated Navigation Tabs for Specialized Chats -->
       <div class="header-center">
-        <nav class="nav-tabs" id="nav-tabs" role="tablist" aria-label="Selector de Agentes y Chats">
+        <nav class="nav-tabs" id="nav-tabs" role="tablist" aria-label="Agent and Chat Selector">
           <button type="button" class="nav-tab active" data-agent="portfolio" role="tab" aria-selected="true" id="tab-portfolio">
             <span class="nav-tab-icon">💼</span>
             <span class="nav-tab-text">Portfolio</span>
@@ -50,7 +50,7 @@
           
           <button type="button" class="nav-tab nav-tab-analytics" data-agent="analytics" role="tab" aria-selected="false" id="tab-analytics">
             <span class="nav-tab-icon">📊</span>
-            <span class="nav-tab-text">Analytics Corporativo</span>
+            <span class="nav-tab-text">Corporate Analytics</span>
             <span class="tab-badge-highlight">KPIs</span>
           </button>
           
@@ -63,43 +63,43 @@
         <!-- Mobile / Fallback Dropdown Selector -->
         <div class="agent-selector-wrapper mobile-only">
           <div class="custom-select" id="agent-select-container">
-            <div class="select-trigger" id="agent-trigger" tabindex="0" role="combobox" aria-haspopup="listbox" aria-expanded="false">
+            <div class="select-trigger" id="agent-trigger" tabindex="0" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="agent-options">
               <span class="agent-icon-badge" id="active-agent-icon">💼</span>
               <div class="select-text">
                 <span class="agent-name" id="active-agent-name">Portfolio Agent</span>
-                <span class="agent-role" id="active-agent-desc">Proyectos y Servicios</span>
+                <span class="agent-role" id="active-agent-desc">Projects & Services</span>
               </div>
               <svg class="chevron-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="m6 9 6 6 6-6"/>
               </svg>
             </div>
             <div class="select-options" id="agent-options" role="listbox">
-              <div class="option-item active" data-agent="portfolio" role="option" aria-selected="true">
+              <div class="option-item active" id="agent-option-portfolio" data-agent="portfolio" role="option" aria-selected="true">
                 <span class="option-icon">💼</span>
                 <div class="option-content">
                   <span class="option-title">Portfolio Agent</span>
-                  <span class="option-desc">Experiencia profesional, CV y proyectos</span>
+                  <span class="option-desc">Professional experience, CV, and projects</span>
                 </div>
               </div>
-              <div class="option-item" data-agent="ecommerce" role="option" aria-selected="false">
+              <div class="option-item" id="agent-option-ecommerce" data-agent="ecommerce" role="option" aria-selected="false">
                 <span class="option-icon">🛍️</span>
                 <div class="option-content">
                   <span class="option-title">E-commerce Agent</span>
-                  <span class="option-desc">Catálogo de productos, cotizaciones y pedidos</span>
+                  <span class="option-desc">Product catalog, quotes, and orders</span>
                 </div>
               </div>
-              <div class="option-item" data-agent="analytics" role="option" aria-selected="false">
+              <div class="option-item" id="agent-option-analytics" data-agent="analytics" role="option" aria-selected="false">
                 <span class="option-icon">📊</span>
                 <div class="option-content">
                   <span class="option-title">Analytics Agent</span>
-                  <span class="option-desc">Métricas corporativas, KPIs e informes</span>
+                  <span class="option-desc">Corporate metrics, KPIs, and reports</span>
                 </div>
               </div>
-              <div class="option-item" data-agent="general" role="option" aria-selected="false">
+              <div class="option-item" id="agent-option-general" data-agent="general" role="option" aria-selected="false">
                 <span class="option-icon">⚡</span>
                 <div class="option-content">
                   <span class="option-title">General Assistant</span>
-                  <span class="option-desc">Orquestador general y consultas abiertas</span>
+                  <span class="option-desc">General orchestrator and open inquiries</span>
                 </div>
               </div>
             </div>
@@ -110,33 +110,33 @@
       <!-- Right: Connection Status & Global Actions -->
       <div class="header-right">
         <!-- Live Connection Status Badge -->
-        <div class="status-badge" id="connection-status-badge" title="Estado de conexión con el backend de FastAPI">
+        <div class="status-badge" id="connection-status-badge" title="Connection status with FastAPI backend">
           <span class="status-dot status-checking" id="status-dot"></span>
-          <span class="status-label" id="status-label">Conectando...</span>
+          <span class="status-label" id="status-label">Connecting...</span>
         </div>
 
         <!-- Action Buttons -->
         <div class="header-actions">
-          <button type="button" class="btn-icon" id="btn-new-chat" title="Nueva Conversación / Reiniciar Sesión" aria-label="Iniciar nueva conversación">
+          <button type="button" class="btn-icon" id="btn-new-chat" title="New Conversation / Reset Session" aria-label="Start new conversation">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 5v14M5 12h14"/>
             </svg>
-            <span class="btn-tooltip">Nuevo Chat</span>
+            <span class="btn-tooltip">New Chat</span>
           </button>
           
-          <button type="button" class="btn-icon" id="btn-export-chat" title="Exportar Conversación" aria-label="Exportar conversación">
+          <button type="button" class="btn-icon" id="btn-export-chat" title="Export Conversation" aria-label="Export conversation">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
             </svg>
-            <span class="btn-tooltip">Exportar</span>
+            <span class="btn-tooltip">Export</span>
           </button>
 
-          <button type="button" class="btn-icon" id="btn-open-settings" title="Configuración del Gateway" aria-label="Abrir configuración">
+          <button type="button" class="btn-icon" id="btn-open-settings" title="Gateway Settings" aria-label="Open settings">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
               <circle cx="12" cy="12" r="3"/>
             </svg>
-            <span class="btn-tooltip">Ajustes</span>
+            <span class="btn-tooltip">Settings</span>
           </button>
         </div>
       </div>
@@ -147,75 +147,75 @@
       <div class="metrics-container">
         <!-- Live Performance Indicators -->
         <div class="metrics-group">
-          <div class="metric-chip" id="chip-latency" title="Latencia / Tiempo de respuesta TTFT">
+          <div class="metric-chip" id="chip-latency" title="Latency / TTFT Response Time">
             <span class="metric-icon">⚡</span>
-            <span class="metric-title">Latencia:</span>
+            <span class="metric-title">Latency:</span>
             <span class="metric-value" id="metric-latency">-- ms</span>
           </div>
 
-          <div class="metric-chip" id="chip-tokens" title="Tokens acumulados en la respuesta">
+          <div class="metric-chip" id="chip-tokens" title="Tokens yielded in response">
             <span class="metric-icon">🔤</span>
             <span class="metric-title">Tokens:</span>
             <span class="metric-value" id="metric-tokens">--</span>
           </div>
 
-          <div class="metric-chip" id="chip-speed" title="Velocidad de generación de tokens">
+          <div class="metric-chip" id="chip-speed" title="Token generation speed">
             <span class="metric-icon">🚀</span>
-            <span class="metric-title">Velocidad:</span>
+            <span class="metric-title">Speed:</span>
             <span class="metric-value" id="metric-speed">-- tok/s</span>
           </div>
 
-          <div class="metric-chip" id="chip-model" title="Modelo de inferencia activo">
+          <div class="metric-chip" id="chip-model" title="Active inference model">
             <span class="metric-icon">🧠</span>
-            <span class="metric-title">Modelo:</span>
+            <span class="metric-title">Model:</span>
             <span class="metric-value font-mono" id="metric-model">gemini-3.7-flash</span>
           </div>
 
-          <div class="metric-chip" id="chip-stream-status" title="Estado de transmisión SSE en tiempo real">
+          <div class="metric-chip" id="chip-stream-status" title="Real-time SSE transmission status">
             <span class="sse-pulse-dot" id="sse-pulse-dot"></span>
             <span class="metric-title">SSE:</span>
-            <span class="metric-value" id="metric-sse-status">Conectado</span>
+            <span class="metric-value" id="metric-sse-status">Connected</span>
           </div>
         </div>
 
         <!-- Quick Conversation Actions -->
         <div class="metrics-actions">
-          <button type="button" class="btn-metrics-action" id="btn-quick-reset" title="Reiniciar sesión y limpiar conversación">
+          <button type="button" class="btn-metrics-action" id="btn-quick-reset" title="Reset session and clear conversation">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
               <path d="M3 3v5h5"/>
             </svg>
-            <span>Reiniciar Chat</span>
+            <span>Reset Chat</span>
           </button>
         </div>
       </div>
     </div>
 
-    <!-- Analytics Corporativo Quick Actions Bar (Contextual) -->
+    <!-- Analytics Quick Actions Bar (Contextual) -->
     <div class="analytics-quick-strip" id="analytics-quick-strip">
       <div class="quick-strip-container">
         <span class="quick-strip-label">
           <span class="pulse-icon">📊</span>
-          <span>Consultas de Negocio:</span>
+          <span>Business Inquiries:</span>
         </span>
         <div class="quick-chips-row" id="quick-analytics-chips">
-          <button type="button" class="analytics-pill" data-prompt="Genera un resumen ejecutivo de ventas, ingresos totales y productos más vendidos del último trimestre en formato tabla.">
-            📈 Resumen de Ventas
+          <button type="button" class="analytics-pill" data-prompt="Generate an executive summary of sales, total revenue, and best-selling products of the last quarter in table format.">
+            📈 Sales Summary
           </button>
-          <button type="button" class="analytics-pill" data-prompt="Muestra el desglose de tráfico web, usuarios activos diarios (DAU), mensuales (MAU) y duración promedio de sesión en una tabla de KPIs.">
-            👥 Tráfico y Usuarios
+          <button type="button" class="analytics-pill" data-prompt="Show breakdown of web traffic, daily active users (DAU), monthly active users (MAU), and average session duration in a KPI table.">
+            👥 Traffic & Users
           </button>
-          <button type="button" class="analytics-pill" data-prompt="Analiza el embudo de conversión paso a paso (Visitas -> Registro -> Carrito -> Compra) con tasas de abandono y oportunidades de mejora.">
-            🎯 Embudo de Conversión
+          <button type="button" class="analytics-pill" data-prompt="Analyze the conversion funnel step-by-step (Visits -> Registration -> Cart -> Checkout) with abandonment rates and optimization opportunities.">
+            🎯 Conversion Funnel
           </button>
-          <button type="button" class="analytics-pill" data-prompt="Genera una tabla comparativa con los KPIs mensuales clave: MRR, CAC, LTV, Churn Rate y Tasa de Retención con variaciones porcentuales.">
-            📊 KPIs Mensuales
+          <button type="button" class="analytics-pill" data-prompt="Generate a comparative table with key monthly KPIs: MRR, CAC, LTV, Churn Rate, and Retention Rate with percentage variations.">
+            📊 Monthly KPIs
           </button>
-          <button type="button" class="analytics-pill" data-prompt="Muestra un informe de latencia de API (p50, p95, p99), tiempo de respuesta TTFT y tasa de aciertos de caché en Redis del microservicio.">
-            📉 Latencia & Rendimiento
+          <button type="button" class="analytics-pill" data-prompt="Show an API latency report (p50, p95, p99), TTFT response time, and Redis cache hit rate for the microservice.">
+            📉 Latency & Performance
           </button>
-          <button type="button" class="analytics-pill" data-prompt="Calcula el Retorno de Inversión (ROI) y Costo por Adquisición (CPA) detallado por canal publicitario en una tabla estructurada.">
-            💰 ROI & Inversión
+          <button type="button" class="analytics-pill" data-prompt="Calculate Return on Investment (ROI) and Cost Per Acquisition (CPA) detailed by advertising channel in a structured table.">
+            💰 ROI & Investment
           </button>
         </div>
       </div>
@@ -229,13 +229,13 @@
         <section class="welcome-screen" id="welcome-screen">
           <div class="welcome-card">
             <div class="welcome-avatar" id="welcome-avatar">💼</div>
-            <h2 class="welcome-title" id="welcome-title">Bienvenido al Portfolio Agent</h2>
+            <h2 class="welcome-title" id="welcome-title">Welcome to Portfolio Agent</h2>
             <p class="welcome-subtitle" id="welcome-subtitle">
-              Puedo responder preguntas sobre proyectos, tecnologías utilizadas, stack de desarrollo y casos de estudio.
+              I can answer questions regarding projects, technologies used, development stack, and case studies.
             </p>
             
             <div class="prompt-starters">
-              <span class="starters-label">Sugerencias rápidas:</span>
+              <span class="starters-label">Quick Suggestions:</span>
               <div class="starters-grid" id="starters-grid">
                 <!-- Injected via JavaScript based on selected agent -->
               </div>
@@ -255,7 +255,7 @@
             <span class="typing-dot"></span>
             <span class="typing-dot"></span>
             <span class="typing-dot"></span>
-            <span class="typing-text">Generando respuesta en tiempo real...</span>
+            <span class="typing-text">Generating real-time response...</span>
           </div>
         </div>
 
@@ -263,7 +263,7 @@
       </div>
 
       <!-- Floating Scroll-To-Bottom Button -->
-      <button type="button" class="btn-scroll-bottom hidden" id="btn-scroll-bottom" aria-label="Ir al último mensaje">
+      <button type="button" class="btn-scroll-bottom hidden" id="btn-scroll-bottom" aria-label="Scroll to bottom message">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M12 5v14M19 12l-7 7-7-7"/>
         </svg>
@@ -274,12 +274,12 @@
         <div class="input-container">
           <form class="chat-form" id="chat-form" onsubmit="return false;">
             <div class="input-box-wrapper">
-              <label for="message-input" class="sr-only">Escribe tu mensaje</label>
+              <label for="message-input" class="sr-only">Type your message</label>
               <textarea
                 id="message-input"
                 name="message"
                 class="message-textarea"
-                placeholder="Escribe un mensaje para el agente... (Shift + Enter para nueva línea)"
+                placeholder="Type a message for the agent... (Shift + Enter for new line)"
                 rows="1"
                 maxlength="4000"
                 autocomplete="off"
@@ -291,15 +291,15 @@
                 <span class="char-counter" id="char-counter">0/4000</span>
                 
                 <!-- Abort Streaming Button (Visible only during stream) -->
-                <button type="button" class="btn-abort hidden" id="btn-abort-stream" title="Detener generación" aria-label="Detener streaming">
+                <button type="button" class="btn-abort hidden" id="btn-abort-stream" title="Stop generating" aria-label="Stop streaming">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                     <rect x="6" y="6" width="12" height="12" rx="2"/>
                   </svg>
-                  <span class="abort-label">Detener</span>
+                  <span class="abort-label">Stop</span>
                 </button>
 
                 <!-- Send Button -->
-                <button type="submit" class="btn-send" id="btn-send" title="Enviar mensaje (Enter)" aria-label="Enviar mensaje" disabled>
+                <button type="submit" class="btn-send" id="btn-send" title="Send message (Enter)" aria-label="Send message" disabled>
                   <svg class="send-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="m22 2-7 20-4-9-9-4Z"/>
                     <path d="M22 2 11 13"/>
@@ -315,11 +315,11 @@
               <span>FastAPI SSE Stream</span>
             </span>
             <span class="meta-separator">•</span>
-            <span class="meta-item session-id-display" id="footer-session-id" title="Haz clic para copiar Session ID">
+            <span class="meta-item session-id-display" id="footer-session-id" title="Click to copy Session ID">
               Session: <code id="session-display">sess_loading</code>
             </span>
             <span class="meta-separator">•</span>
-            <span class="meta-item">Enter para enviar</span>
+            <span class="meta-item">Press Enter to send</span>
           </div>
         </div>
       </footer>
@@ -334,39 +334,39 @@
               <circle cx="12" cy="12" r="3"/>
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
             </svg>
-            <h3 id="settings-title">Configuración del Gateway</h3>
+            <h3 id="settings-title">Gateway Configuration</h3>
           </div>
-          <button type="button" class="btn-close-modal" id="btn-close-settings" aria-label="Cerrar modal">&times;</button>
+          <button type="button" class="btn-close-modal" id="btn-close-settings" aria-label="Close modal">&times;</button>
         </div>
 
         <div class="modal-body">
           <div class="form-group">
             <label for="input-api-url" class="form-label">
-              <span>URL Base de FastAPI Backend</span>
-              <span class="badge-optional">Requerido</span>
+              <span>FastAPI Backend Base URL</span>
+              <span class="badge-optional">Required</span>
             </label>
             <div class="input-with-button">
               <input type="url" id="input-api-url" class="form-input" placeholder="http://localhost:8000" value="http://localhost:8000">
               <button type="button" class="btn-secondary" id="btn-test-connection">Test Ping</button>
             </div>
-            <span class="form-hint">Endpoints: <code>/api/v1/chat/stream</code> y <code>/health</code></span>
+            <span class="form-hint">Endpoints: <code>/api/v1/chat/stream</code> and <code>/health</code></span>
           </div>
 
           <div class="form-group">
-            <label class="form-label">Modo de Comunicación</label>
+            <label class="form-label">Communication Mode</label>
             <div class="radio-group">
               <label class="radio-option">
                 <input type="radio" name="stream_mode" value="sse" checked>
                 <div class="radio-card">
                   <div class="radio-title">Server-Sent Events (SSE Stream)</div>
-                  <div class="radio-desc">Streaming token por token en tiempo real con menor latencia percibida.</div>
+                  <div class="radio-desc">Real-time token-by-token streaming with minimal perceived latency.</div>
                 </div>
               </label>
               <label class="radio-option">
                 <input type="radio" name="stream_mode" value="sync">
                 <div class="radio-card">
                   <div class="radio-title">Standard POST (JSON Sync)</div>
-                  <div class="radio-desc">Espera la respuesta completa procesada antes de renderizar.</div>
+                  <div class="radio-desc">Waits for the complete response before rendering.</div>
                 </div>
               </label>
             </div>
@@ -374,31 +374,31 @@
 
           <div class="form-group">
             <label class="form-label">
-              <span>Identificador de Sesión (`session_id`)</span>
+              <span>Session Identifier (`session_id`)</span>
             </label>
             <div class="session-manager-row">
               <input type="text" id="input-session-id" class="form-input" readonly>
-              <button type="button" class="btn-secondary" id="btn-copy-session" title="Copiar Session ID">Copiar</button>
-              <button type="button" class="btn-secondary" id="btn-regen-session" title="Generar Nuevo Session ID">Nuevo</button>
+              <button type="button" class="btn-secondary" id="btn-copy-session" title="Copy Session ID">Copy</button>
+              <button type="button" class="btn-secondary" id="btn-regen-session" title="Generate New Session ID">New</button>
             </div>
-            <span class="form-hint">Mantiene el historial de contexto en la memoria distribuida de Redis.</span>
+            <span class="form-hint">Maintains conversation context history in Redis distributed memory.</span>
           </div>
 
           <div class="form-group">
-            <label class="form-label">Almacenamiento Local</label>
+            <label class="form-label">Local Storage</label>
             <div class="danger-zone">
               <div class="danger-info">
-                <div class="danger-title">Limpiar Historial Local</div>
-                <div class="danger-desc">Elimina los mensajes almacenados en este navegador.</div>
+                <div class="danger-title">Clear Local History</div>
+                <div class="danger-desc">Deletes messages stored in this browser.</div>
               </div>
-              <button type="button" class="btn-danger" id="btn-clear-local-storage">Borrar Todo</button>
+              <button type="button" class="btn-danger" id="btn-clear-local-storage">Clear All</button>
             </div>
           </div>
         </div>
 
         <div class="modal-footer">
-          <button type="button" class="btn-secondary" id="btn-cancel-settings">Cancelar</button>
-          <button type="button" class="btn-primary" id="btn-save-settings">Guardar Cambios</button>
+          <button type="button" class="btn-secondary" id="btn-cancel-settings">Cancel</button>
+          <button type="button" class="btn-primary" id="btn-save-settings">Save Changes</button>
         </div>
       </div>
     </div>
@@ -407,15 +407,15 @@
     <div class="modal-overlay hidden" id="confirm-modal" role="dialog" aria-modal="true">
       <div class="modal-card modal-card-sm">
         <div class="modal-header">
-          <h3 class="modal-header-title">¿Reiniciar Conversación?</h3>
+          <h3 class="modal-header-title">Reset Conversation?</h3>
           <button type="button" class="btn-close-modal" id="btn-close-confirm">&times;</button>
         </div>
         <div class="modal-body">
-          <p class="modal-text">Esto limpiará la vista actual y generará una nueva sesión en el Gateway de IA.</p>
+          <p class="modal-text">This will clear the current view and generate a new session in the AI Gateway.</p>
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn-secondary" id="btn-cancel-confirm">Cancelar</button>
-          <button type="button" class="btn-danger" id="btn-confirm-clear">Sí, Reiniciar</button>
+          <button type="button" class="btn-secondary" id="btn-cancel-confirm">Cancel</button>
+          <button type="button" class="btn-danger" id="btn-confirm-clear">Yes, Reset</button>
         </div>
       </div>
     </div>

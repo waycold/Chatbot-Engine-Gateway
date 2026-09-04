@@ -23,60 +23,60 @@
       id: 'portfolio',
       name: 'Portfolio Agent',
       icon: '💼',
-      role: 'Proyectos y CV',
-      desc: 'Experiencia profesional, CV, casos de estudio y stack tecnológico',
-      welcome: 'Bienvenido al Portfolio Agent',
-      welcomeSubtitle: 'Puedo responder preguntas sobre proyectos, tecnologías utilizadas, casos de estudio y trayectoria profesional.',
+      role: 'Projects & CV',
+      desc: 'Professional experience, CV, case studies, and technology stack',
+      welcome: 'Welcome to Portfolio Agent',
+      welcomeSubtitle: 'I can answer questions regarding projects, technologies used, case studies, and career trajectory.',
       starters: [
-        '¿Cuáles son los proyectos más destacados y sus arquitecturas?',
-        '¿Qué stack tecnológico dominas para frontend y backend?',
-        'Explica la arquitectura del microservicio de IA con FastAPI',
-        '¿Cómo está diseñado el pipeline de streaming con Google GenAI?'
+        'What are the most notable projects and their architectures?',
+        'What technology stack do you specialize in for frontend and backend?',
+        'Explain the AI microservice architecture built with FastAPI',
+        'How is the real-time streaming pipeline designed with Google GenAI?'
       ]
     },
     ecommerce: {
       id: 'ecommerce',
       name: 'E-commerce Agent',
       icon: '🛍️',
-      role: 'Catálogo y Ventas',
-      desc: 'Catálogo de productos, cotizaciones, soporte de pedidos y pagos',
-      welcome: 'Bienvenido al E-commerce Agent',
-      welcomeSubtitle: 'Asistente especializado en catálogo de productos, recomendaciones personalizadas, cotizaciones y pedidos.',
+      role: 'Catalog & Sales',
+      desc: 'Product catalog, quotes, order support, and payment policies',
+      welcome: 'Welcome to E-commerce Agent',
+      welcomeSubtitle: 'Specialized assistant for product catalog, custom recommendations, quotes, and orders.',
       starters: [
-        '¿Qué soluciones o servicios de software tienes disponibles?',
-        'Cotizar una integración de chatbot de IA para mi negocio',
-        '¿Cuáles son los métodos de pago y garantías ofrecidas?',
-        'Recomiéndame la mejor arquitectura para una tienda online'
+        'What software solutions or services do you have available?',
+        'Quote an AI chatbot integration for my business',
+        'What are the accepted payment methods and warranties?',
+        'Recommend the best architecture for an online store'
       ]
     },
     analytics: {
       id: 'analytics',
       name: 'Analytics Agent',
       icon: '📊',
-      role: 'Analytics Corporativo & KPIs',
-      desc: 'Métricas corporativas, rendimiento de negocio, KPIs de conversión y análisis financiero',
-      welcome: 'Panel de Analytics Corporativo & Métricas',
-      welcomeSubtitle: 'Asistente analítico corporativo especializado en métricas ejecutivas, rendimiento de inferencia LLM, consumo de tokens, embudos y KPIs de negocio.',
+      role: 'Corporate Analytics & KPIs',
+      desc: 'Corporate metrics, business performance, conversion KPIs, and financial analysis',
+      welcome: 'Corporate Analytics & Metrics Dashboard',
+      welcomeSubtitle: 'Specialized analytics assistant for executive metrics, LLM inference performance, token usage, funnels, and business KPIs.',
       starters: [
-        'Genera un resumen ejecutivo de ventas y facturación trimestral en formato tabla',
-        'Muestra el desglose de tráfico web, DAU, MAU y duración promedio en una tabla de KPIs',
-        'Analiza el embudo de conversión (Visitas -> Registro -> Carrito -> Compra)',
-        'Muestra un informe de latencia de API (p50, p95, p99) y consumo de tokens'
+        'Generate an executive summary of sales and quarterly revenue in table format',
+        'Show web traffic breakdown, DAU, MAU, and average duration in a KPI table',
+        'Analyze the conversion funnel (Visits -> Registration -> Cart -> Checkout)',
+        'Show an API latency report (p50, p95, p99) and token consumption metrics'
       ]
     },
     general: {
       id: 'general',
       name: 'General Assistant',
       icon: '⚡',
-      role: 'Asistente Multi-Agente',
-      desc: 'Orquestador general, consultas abiertas y asistencia integral',
-      welcome: 'Bienvenido al General Assistant',
-      welcomeSubtitle: 'Orquestador inteligente con acceso a herramientas y respuestas abiertas para cualquier consulta.',
+      role: 'Multi-Agent Assistant',
+      desc: 'General orchestrator, open inquiries, and comprehensive assistance',
+      welcome: 'Welcome to General Assistant',
+      welcomeSubtitle: 'Smart orchestrator with tool access and open-ended assistance for any inquiry.',
       starters: [
-        '¿Qué agentes están disponibles y qué capacidades tienen?',
-        '¿Cómo funciona la memoria de conversación distribuida con Redis?',
-        'Ayúdame a redactar la documentación técnica del gateway',
-        '¿Cómo integrar el widget drop-in en una aplicación web?'
+        'What agents are available and what are their capabilities?',
+        'How does distributed conversation memory work with Redis?',
+        'Help me write technical documentation for the gateway',
+        'How do I integrate the drop-in widget into a web application?'
       ]
     }
   };
@@ -166,13 +166,13 @@
         let tableHtml = `
           <div class="table-wrapper">
             <div class="table-toolbar">
-              <span class="table-tag">📊 Datos / Métricas</span>
+              <span class="table-tag">📊 Data / Metrics</span>
               <button type="button" class="btn-copy-table" data-raw-table="${rawTableText}">
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
                   <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                   <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                 </svg>
-                <span>Copiar Tabla</span>
+                <span>Copy Table</span>
               </button>
             </div>
             <div class="table-scroll-container">
@@ -196,11 +196,11 @@
               
               // Detect KPI Positive / Negative percentages
               let formattedCell = cell;
-              if (/^\+[\d,.]+%/.test(cell) || /^(Superado|Excelente|Alto|Positivo)/i.test(cell)) {
+              if (/^\+[\d,.]+%/.test(cell) || /^(Exceeded|Excellent|High|Positive|Superado|Excelente|Alto|Positivo)/i.test(cell)) {
                 formattedCell = `<span class="kpi-badge kpi-badge-up">▲ ${cell}</span>`;
-              } else if (/^\-[\d,.]+%/.test(cell) || /^(Bajo|Negativo|Crítico|Alerta)/i.test(cell)) {
+              } else if (/^\-[\d,.]+%/.test(cell) || /^(Low|Negative|Critical|Alert|Bajo|Negativo|Crítico|Alerta)/i.test(cell)) {
                 formattedCell = `<span class="kpi-badge kpi-badge-down">▼ ${cell}</span>`;
-              } else if (/\b(OK|Estable|Normal|Meta)\b/i.test(cell)) {
+              } else if (/\b(OK|Stable|Normal|Target|Meta|Estable)\b/i.test(cell)) {
                 formattedCell = `<span class="kpi-badge kpi-badge-neutral">● ${cell}</span>`;
               }
 
@@ -254,7 +254,7 @@
                   <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                   <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                 </svg>
-                <span class="copy-label">Copiar código</span>
+                <span class="copy-label">Copy code</span>
               </button>
             </div>
             <pre><code class="language-${block.lang}">${escapedCode}</code></pre>
@@ -430,28 +430,90 @@
         });
       }
 
-      // 2. Mobile Dropdown Selector Toggle
+      // 2. Mobile Dropdown Selector Toggle (mouse + full keyboard support,
+      // following the WAI-ARIA APG combobox keyboard pattern: focus stays on
+      // the trigger and the highlighted option is tracked via
+      // aria-activedescendant plus a `.highlighted` class).
       if (dom.agentTrigger) {
         dom.agentTrigger.addEventListener('click', (e) => {
           e.stopPropagation();
-          const isOpen = dom.agentSelectContainer.classList.toggle('open');
-          dom.agentTrigger.setAttribute('aria-expanded', isOpen);
+          if (dom.agentSelectContainer.classList.contains('open')) {
+            this._closeAgentDropdown();
+          } else {
+            this._openAgentDropdown();
+          }
+        });
+
+        dom.agentTrigger.addEventListener('keydown', (e) => {
+          const isOpen = dom.agentSelectContainer.classList.contains('open');
+
+          switch (e.key) {
+            case 'Enter':
+            case ' ':
+            case 'Spacebar': // legacy IE/Edge key name
+              e.preventDefault();
+              if (isOpen) {
+                const highlighted = dom.agentOptions.querySelector('.option-item.highlighted');
+                if (highlighted) {
+                  this.setAgent(highlighted.dataset.agent);
+                }
+                this._closeAgentDropdown();
+              } else {
+                this._openAgentDropdown();
+              }
+              break;
+
+            case 'ArrowDown':
+            case 'Down': // legacy key name
+              e.preventDefault();
+              if (!isOpen) {
+                this._openAgentDropdown();
+              } else {
+                this._moveAgentHighlight(1);
+              }
+              break;
+
+            case 'ArrowUp':
+            case 'Up': // legacy key name
+              e.preventDefault();
+              if (!isOpen) {
+                this._openAgentDropdown();
+              } else {
+                this._moveAgentHighlight(-1);
+              }
+              break;
+
+            case 'Escape':
+            case 'Esc': // legacy key name
+              if (isOpen) {
+                e.preventDefault();
+                this._closeAgentDropdown();
+                dom.agentTrigger.focus();
+              }
+              break;
+
+            case 'Tab':
+              // Don't trap focus, but the open popup no longer applies once
+              // focus is about to leave the trigger.
+              if (isOpen) this._closeAgentDropdown();
+              break;
+
+            default:
+              break;
+          }
         });
 
         document.addEventListener('click', (e) => {
           if (dom.agentSelectContainer && !dom.agentSelectContainer.contains(e.target)) {
-            dom.agentSelectContainer.classList.remove('open');
-            dom.agentTrigger.setAttribute('aria-expanded', 'false');
+            this._closeAgentDropdown();
           }
         });
 
         dom.agentOptions.addEventListener('click', (e) => {
           const option = e.target.closest('.option-item');
           if (option) {
-            const selectedAgent = option.dataset.agent;
-            this.setAgent(selectedAgent);
-            dom.agentSelectContainer.classList.remove('open');
-            dom.agentTrigger.setAttribute('aria-expanded', 'false');
+            this.setAgent(option.dataset.agent);
+            this._closeAgentDropdown();
           }
         });
       }
@@ -480,7 +542,7 @@
       if (dom.btnQuickReset) {
         dom.btnQuickReset.addEventListener('click', () => {
           this.clearConversation();
-          this.showToast('Conversación reiniciada y nueva sesión generada', 'success');
+          this.showToast('Conversation reset and new session generated', 'success');
         });
       }
 
@@ -511,7 +573,7 @@
       dom.btnAbortStream.addEventListener('click', () => {
         if (this.abortController) {
           this.abortController.abort();
-          this.showToast('Generación de respuesta cancelada', 'info');
+          this.showToast('Response generation cancelled', 'info');
         }
       });
 
@@ -553,9 +615,9 @@
           if (rawTable) {
             navigator.clipboard.writeText(rawTable).then(() => {
               const prevHtml = copyTableBtn.innerHTML;
-              copyTableBtn.innerHTML = `✓ <span>¡Tabla Copiada!</span>`;
+              copyTableBtn.innerHTML = `✓ <span>Table Copied!</span>`;
               setTimeout(() => copyTableBtn.innerHTML = prevHtml, 2000);
-              this.showToast('Tabla copiada al portapapeles en formato Markdown', 'success');
+              this.showToast('Table copied to clipboard in Markdown format', 'success');
             });
           }
           return;
@@ -570,10 +632,10 @@
               const label = copyCodeBtn.querySelector('.copy-label');
               if (label) {
                 const prev = label.textContent;
-                label.textContent = '¡Copiado!';
+                label.textContent = 'Copied!';
                 setTimeout(() => label.textContent = prev, 2000);
               }
-              this.showToast('Código copiado al portapapeles', 'success');
+              this.showToast('Code copied to clipboard', 'success');
             });
           }
           return;
@@ -586,20 +648,40 @@
           const msg = this.messages.find(m => m.id === msgId);
           if (msg) {
             navigator.clipboard.writeText(msg.content).then(() => {
-              this.showToast('Mensaje copiado al portapapeles', 'success');
+              this.showToast('Message copied to clipboard', 'success');
             });
           }
           return;
         }
 
-        // Retry button
+        // Retry button: resend the ALREADY-RECORDED user message without
+        // re-appending/re-rendering/re-persisting it (that would duplicate it
+        // in this.messages / localStorage history). Also remove the failed
+        // assistant/error entry (row + message) before the new attempt starts.
         const retryBtn = e.target.closest('.btn-retry-message');
         if (retryBtn) {
-          const lastUserMsg = [...this.messages].reverse().find(m => m.role === 'user');
-          if (lastUserMsg) {
-            dom.messageInput.value = lastUserMsg.content;
-            this._autoResizeInput();
-            this.handleSendMessage();
+          const failedRow = retryBtn.closest('.message-row');
+          const failedMsgId = failedRow ? failedRow.id.replace(/^msg-/, '') : null;
+          const failedIndex = failedMsgId ? this.messages.findIndex(m => m.id === failedMsgId) : -1;
+
+          let userMsgToRetry = null;
+          if (failedIndex > 0 && this.messages[failedIndex - 1].role === 'user') {
+            userMsgToRetry = this.messages[failedIndex - 1];
+          } else {
+            userMsgToRetry = [...this.messages].reverse().find(m => m.role === 'user');
+          }
+
+          if (userMsgToRetry) {
+            // Remove the failed assistant/error entry so retrying doesn't
+            // leave a stale error message sitting alongside the new response.
+            if (failedIndex > -1) {
+              this.messages.splice(failedIndex, 1);
+              this._saveStoredMessages();
+            }
+            if (failedRow && failedRow.parentNode) {
+              failedRow.parentNode.removeChild(failedRow);
+            }
+            this.handleSendMessage({ isRetry: true, retryUserMsg: userMsgToRetry });
           }
           return;
         }
@@ -616,7 +698,7 @@
       dom.btnConfirmClear.addEventListener('click', () => {
         this.clearConversation();
         dom.confirmModal.classList.add('hidden');
-        this.showToast('Nueva sesión iniciada', 'success');
+        this.showToast('New session started', 'success');
       });
 
       // Export conversation
@@ -637,18 +719,18 @@
 
       dom.btnCopySession.addEventListener('click', () => {
         navigator.clipboard.writeText(this.sessionId).then(() => {
-          this.showToast('Session ID copiado', 'info');
+          this.showToast('Session ID copied', 'info');
         });
       });
 
       dom.btnRegenSession.addEventListener('click', () => {
         this._generateNewSessionId();
         dom.inputSessionId.value = this.sessionId;
-        this.showToast('Nuevo Session ID generado', 'success');
+        this.showToast('New Session ID generated', 'success');
       });
 
       dom.btnClearLocalStorage.addEventListener('click', () => {
-        if (confirm('¿Estás seguro de que deseas borrar todo el almacenamiento local?')) {
+        if (confirm('Are you sure you want to clear all local storage?')) {
           localStorage.clear();
           sessionStorage.clear();
           location.reload();
@@ -658,7 +740,7 @@
       // Click session display in footer to copy
       dom.footerSessionId.addEventListener('click', () => {
         navigator.clipboard.writeText(this.sessionId).then(() => {
-          this.showToast(`Session ID copiado: ${this.sessionId}`, 'info');
+          this.showToast(`Session ID copied: ${this.sessionId}`, 'info');
         });
       });
     }
@@ -701,7 +783,7 @@
         dom.metricModel.textContent = this.currentModel;
       }
       if (dom.metricSseStatus) {
-        dom.metricSseStatus.textContent = this.isStreaming ? 'Transmitiendo...' : (this.isConnected ? 'En vivo' : 'Conectado');
+        dom.metricSseStatus.textContent = this.isStreaming ? 'Streaming...' : (this.isConnected ? 'Live' : 'Connected');
       }
     }
 
@@ -716,7 +798,7 @@
         this._renderWelcomeScreen();
       }
 
-      this.showToast(`Pestaña activa: ${AGENT_CATALOG[agentId].name}`, 'info');
+      this.showToast(`Active tab: ${AGENT_CATALOG[agentId].name}`, 'info');
     }
 
     _updateAgentUI() {
@@ -747,6 +829,59 @@
       }
 
       this._renderWelcomeScreen();
+    }
+
+    // --- Mobile Agent Selector: keyboard-accessible open/close/highlight ---
+    // (shared by both the click and keydown handlers wired in _bindEvents)
+    _openAgentDropdown() {
+      const { dom } = this;
+      dom.agentSelectContainer.classList.add('open');
+      dom.agentTrigger.setAttribute('aria-expanded', 'true');
+
+      // Highlight the currently active agent's option (or the first option
+      // as a fallback) so ArrowUp/ArrowDown has a starting point.
+      const options = Array.from(dom.agentOptions.querySelectorAll('.option-item'));
+      const current = options.find(opt => opt.dataset.agent === this.activeAgent) || options[0];
+      if (current) this._highlightAgentOption(current);
+    }
+
+    _closeAgentDropdown() {
+      const { dom } = this;
+      dom.agentSelectContainer.classList.remove('open');
+      dom.agentTrigger.setAttribute('aria-expanded', 'false');
+      dom.agentTrigger.removeAttribute('aria-activedescendant');
+      dom.agentOptions.querySelectorAll('.option-item.highlighted').forEach(opt => {
+        opt.classList.remove('highlighted');
+      });
+    }
+
+    _highlightAgentOption(optionEl) {
+      const { dom } = this;
+      dom.agentOptions.querySelectorAll('.option-item.highlighted').forEach(opt => {
+        opt.classList.remove('highlighted');
+      });
+      optionEl.classList.add('highlighted');
+      if (optionEl.id) {
+        dom.agentTrigger.setAttribute('aria-activedescendant', optionEl.id);
+      }
+      if (typeof optionEl.scrollIntoView === 'function') {
+        optionEl.scrollIntoView({ block: 'nearest' });
+      }
+    }
+
+    _moveAgentHighlight(delta) {
+      const { dom } = this;
+      const options = Array.from(dom.agentOptions.querySelectorAll('.option-item'));
+      if (options.length === 0) return;
+
+      const currentIndex = options.findIndex(opt => opt.classList.contains('highlighted'));
+      let nextIndex;
+      if (currentIndex === -1) {
+        nextIndex = delta > 0 ? 0 : options.length - 1;
+      } else {
+        nextIndex = (currentIndex + delta + options.length) % options.length;
+      }
+      this._highlightAgentOption(options[nextIndex]);
     }
 
     _renderWelcomeScreen() {
@@ -812,7 +947,7 @@
           <div class="message-bubble">
             <p>${MarkdownEngine.escapeHtml(msg.content)}</p>
           </div>
-          <div class="message-avatar user-avatar">Tú</div>
+          <div class="message-avatar user-avatar">You</div>
         `;
       } else if (msg.role === 'assistant') {
         const agent = AGENT_CATALOG[msg.agent_id || this.activeAgent] || AGENT_CATALOG.portfolio;
@@ -829,12 +964,12 @@
               ${MarkdownEngine.render(msg.content)}
             </div>
             <div class="message-toolbar">
-              <button type="button" class="btn-toolbar-action btn-copy-message" data-msg-id="${msg.id}" title="Copiar respuesta">
+              <button type="button" class="btn-toolbar-action btn-copy-message" data-msg-id="${msg.id}" title="Copy response">
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
                   <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                   <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                 </svg>
-                <span>Copiar</span>
+                <span>Copy</span>
               </button>
               ${msg.metadata?.tokens_used ? `
                 <span class="meta-stats">${msg.metadata.tokens_used} tokens • ${msg.metadata.latency_ms || ''}ms</span>
@@ -863,7 +998,7 @@
     async _checkHealth() {
       const { statusDot, statusLabel } = this.dom;
       statusDot.className = 'status-dot status-checking';
-      statusLabel.textContent = 'Verificando...';
+      statusLabel.textContent = 'Verifying...';
 
       try {
         const response = await fetch(`${this.apiBaseUrl}/health`, {
@@ -877,7 +1012,7 @@
           this.isConnected = true;
           statusDot.className = 'status-dot status-online';
           statusLabel.textContent = 'Online';
-          this.dom.statusBadge.title = `Conectado a ${data.app_name || 'AI Gateway'} (v${data.version || '0.1.0'}) [${data.environment || 'dev'}]`;
+          this.dom.statusBadge.title = `Connected to ${data.app_name || 'AI Gateway'} (v${data.version || '0.1.0'}) [${data.environment || 'dev'}]`;
           this._updateMetricsUI();
         } else {
           throw new Error(`HTTP ${response.status}`);
@@ -886,7 +1021,7 @@
         this.isConnected = false;
         statusDot.className = 'status-dot status-offline';
         statusLabel.textContent = 'Offline';
-        this.dom.statusBadge.title = `Sin conexión con ${this.apiBaseUrl}. Asegúrate de iniciar FastAPI en localhost:8000`;
+        this.dom.statusBadge.title = `No connection to ${this.apiBaseUrl}. Ensure FastAPI is running on localhost:8000`;
         this._updateMetricsUI();
       }
     }
@@ -895,7 +1030,7 @@
       const url = this.dom.inputApiUrl.value.trim().replace(/\/$/, '');
       const btn = this.dom.btnTestConnection;
       btn.disabled = true;
-      btn.textContent = 'Probando...';
+      btn.textContent = 'Testing...';
 
       const startTime = performance.now();
       try {
@@ -903,12 +1038,12 @@
         const latency = Math.round(performance.now() - startTime);
         if (res.ok) {
           const data = await res.json();
-          this.showToast(`Ping exitoso (${latency}ms): ${data.app_name || 'Gateway'} OK`, 'success');
+          this.showToast(`Ping successful (${latency}ms): ${data.app_name || 'Gateway'} OK`, 'success');
         } else {
           throw new Error(`HTTP ${res.status}`);
         }
       } catch (err) {
-        this.showToast(`Error al conectar con ${url}: ${err.message}`, 'error');
+        this.showToast(`Error connecting to ${url}: ${err.message}`, 'error');
       } finally {
         btn.disabled = false;
         btn.textContent = 'Test Ping';
@@ -916,30 +1051,41 @@
     }
 
     // --- Send & Streaming Pipeline ---
-    async handleSendMessage() {
-      const text = this.dom.messageInput.value.trim();
+    // `options.isRetry` + `options.retryUserMsg` let the retry flow resend an
+    // already-recorded user message without appending/rendering/persisting a
+    // duplicate of it (see the .btn-retry-message handler in _bindEvents).
+    async handleSendMessage(options = {}) {
+      const { isRetry = false, retryUserMsg = null } = options;
+      const text = isRetry ? (retryUserMsg ? retryUserMsg.content : '') : this.dom.messageInput.value.trim();
       if (!text || this.isStreaming) return;
 
-      // 1. Reset input UI
-      this.dom.messageInput.value = '';
-      this.dom.charCounter.textContent = '0/4000';
-      this._autoResizeInput();
+      // 1. Reset input UI (skip on retry: nothing new was typed into the input)
+      if (!isRetry) {
+        this.dom.messageInput.value = '';
+        this.dom.charCounter.textContent = '0/4000';
+        this._autoResizeInput();
+      }
       this.dom.btnSend.disabled = true;
 
       // 2. Hide welcome screen
       this.dom.welcomeScreen.classList.add('hidden');
 
-      // 3. Append User Message
-      const userMsg = {
-        id: 'msg_user_' + Date.now(),
-        role: 'user',
-        content: text,
-        timestamp: Date.now()
-      };
-      this.messages.push(userMsg);
-      this._renderMessageRow(userMsg);
-      this.scrollToBottom();
-      this._saveStoredMessages();
+      // 3. Reuse the existing user message on retry; otherwise append a new one.
+      let userMsg;
+      if (isRetry && retryUserMsg) {
+        userMsg = retryUserMsg;
+      } else {
+        userMsg = {
+          id: 'msg_user_' + Date.now(),
+          role: 'user',
+          content: text,
+          timestamp: Date.now()
+        };
+        this.messages.push(userMsg);
+        this._renderMessageRow(userMsg);
+        this.scrollToBottom();
+        this._saveStoredMessages();
+      }
 
       // 4. Prepare Placeholder Assistant Message
       const assistantMsg = {
@@ -970,12 +1116,12 @@
             <span class="streaming-cursor"></span>
           </div>
           <div class="message-toolbar hidden" id="toolbar-${assistantMsg.id}">
-            <button type="button" class="btn-toolbar-action btn-copy-message" data-msg-id="${assistantMsg.id}" title="Copiar respuesta">
+            <button type="button" class="btn-toolbar-action btn-copy-message" data-msg-id="${assistantMsg.id}" title="Copy response">
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                 <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
               </svg>
-              <span>Copiar</span>
+              <span>Copy</span>
             </button>
             <span class="meta-stats" id="stats-${assistantMsg.id}"></span>
           </div>
@@ -984,6 +1130,12 @@
       this.dom.messagesContainer.appendChild(row);
       this.scrollToBottom();
 
+      // Hide the global typing indicator immediately: the streaming row's own
+      // in-bubble cursor (".streaming-cursor" above) is the only loading
+      // affordance shown from this point until the first byte arrives, so we
+      // never show both at once.
+      this.dom.typingIndicator.classList.add('hidden');
+
       const bubble = row.querySelector('.message-bubble');
       const toolbar = row.querySelector(`#toolbar-${assistantMsg.id}`);
       const stats = row.querySelector(`#stats-${assistantMsg.id}`);
@@ -991,7 +1143,6 @@
       // 5. Update streaming state & Live Metrics Tracking
       this.isStreaming = true;
       this.dom.btnAbortStream.classList.remove('hidden');
-      this.dom.typingIndicator.classList.remove('hidden');
       this.abortController = new AbortController();
 
       const requestPayload = {
@@ -1023,7 +1174,8 @@
           },
           body: JSON.stringify(requestPayload),
           signal: this.abortController.signal,
-          mode: 'cors'
+          mode: 'cors',
+          credentials: 'include' // sends/receives the chat_session_owner cookie (history IDOR fix)
         });
 
         // Hide typing indicator wave once response starts
@@ -1094,13 +1246,13 @@
           }
 
           // Final flush
-          assistantMsg.content = accumulatedText || 'Respuesta completada.';
+          assistantMsg.content = accumulatedText || 'Response completed.';
           bubble.innerHTML = MarkdownEngine.render(assistantMsg.content);
 
         } else {
           // Standard JSON Synchronous payload
           const data = await response.json();
-          const replyText = data.message || 'Respuesta completada.';
+          const replyText = data.message || 'Response completed.';
           assistantMsg.content = replyText;
           assistantMsg.metadata = data.metadata || {};
           bubble.innerHTML = MarkdownEngine.render(replyText);
@@ -1127,22 +1279,33 @@
         this.dom.typingIndicator.classList.add('hidden');
         
         if (err.name === 'AbortError') {
-          assistantMsg.content = assistantMsg.content || '*Generación detenida por el usuario.*';
+          assistantMsg.content = assistantMsg.content || '*Generation stopped by user.*';
           bubble.innerHTML = MarkdownEngine.render(assistantMsg.content);
         } else {
-          const errorMsg = `⚠️ **Error de conexión con el Gateway de IA**:\n\`${err.message}\`\n\nVerifica que el servicio esté corriendo en \`${this.apiBaseUrl}\` o revisa la configuración en el icono ⚙️ de ajustes.`;
+          const errorMsg = `⚠️ **Connection error with AI Gateway**:\n\`${err.message}\`\n\nVerify that the service is running at \`${this.apiBaseUrl}\` or check settings via the ⚙️ icon.`;
           assistantMsg.content = errorMsg;
           bubble.innerHTML = MarkdownEngine.render(errorMsg);
+          // Distinguish connection-error bubbles from normal assistant replies
+          // (distinct background/border via --status-error tokens, see styles.css).
+          bubble.classList.add('message-bubble-error');
+
+          // Swap the agent avatar for a warning icon so the row doesn't read
+          // as a normal reply from the agent.
+          const avatarEl = row.querySelector('.message-avatar');
+          if (avatarEl) {
+            avatarEl.classList.add('message-avatar-error');
+            avatarEl.textContent = '⚠️';
+          }
 
           const retryContainer = document.createElement('div');
           retryContainer.style.marginTop = '10px';
           retryContainer.innerHTML = `
             <button type="button" class="btn-secondary btn-retry-message" style="font-size: 12px; padding: 4px 10px;">
-              🔄 Reintentar solicitud
+              🔄 Retry request
             </button>
           `;
           bubble.appendChild(retryContainer);
-          this.showToast('Error al obtener respuesta del agente', 'error');
+          this.showToast('Error getting response from agent', 'error');
         }
       } finally {
         this.isStreaming = false;
@@ -1167,20 +1330,20 @@
 
     exportConversation() {
       if (this.messages.length === 0) {
-        this.showToast('No hay mensajes para exportar', 'info');
+        this.showToast('No messages to export', 'info');
         return;
       }
 
       const agent = AGENT_CATALOG[this.activeAgent] || AGENT_CATALOG.portfolio;
-      let mdContent = `# Transcripción de Chat - AI Agent Gateway\n\n`;
-      mdContent += `- **Fecha:** ${new Date().toLocaleString()}\n`;
-      mdContent += `- **Agente:** ${agent.name} (${this.activeAgent})\n`;
+      let mdContent = `# Chat Transcript - AI Agent Gateway\n\n`;
+      mdContent += `- **Date:** ${new Date().toLocaleString()}\n`;
+      mdContent += `- **Agent:** ${agent.name} (${this.activeAgent})\n`;
       mdContent += `- **Session ID:** \`${this.sessionId}\`\n\n---\n\n`;
 
       this.messages.forEach(msg => {
         const time = new Date(msg.timestamp).toLocaleTimeString();
         if (msg.role === 'user') {
-          mdContent += `### 👤 Usuario (${time})\n\n${msg.content}\n\n`;
+          mdContent += `### 👤 User (${time})\n\n${msg.content}\n\n`;
         } else if (msg.role === 'assistant') {
           mdContent += `### 🤖 ${agent.name} (${time})\n\n${msg.content}\n\n`;
         }
@@ -1196,7 +1359,7 @@
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      this.showToast('Conversación exportada como Markdown (.md)', 'success');
+      this.showToast('Conversation exported as Markdown (.md)', 'success');
     }
 
     // --- Settings Modal Actions ---
@@ -1227,7 +1390,7 @@
 
       dom.settingsModal.classList.add('hidden');
       this._checkHealth();
-      this.showToast('Configuración guardada exitosamente', 'success');
+      this.showToast('Settings saved successfully', 'success');
     }
 
     // --- Toast Notification Manager ---
