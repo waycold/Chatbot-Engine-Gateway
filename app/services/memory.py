@@ -1,7 +1,9 @@
 """Redis memory management service for agent sessions and conversational context."""
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
+import secrets
 from typing import Any, Optional
 
 try:
@@ -21,6 +23,12 @@ class InMemoryFallbackStore:
 
     def __init__(self, max_items_per_session: int = 50) -> None:
         self._store: dict[str, list[dict[str, Any]]] = {}
+        # Session-history-IDOR-fix ownership records: session_id -> sha256(owner token).
+        # Parity store for `RedisMemoryService`'s Redis-backed owner records (see
+        # `ensure_session_owner` / `verify_session_owner`) so ownership enforcement on
+        # GET/DELETE /chat/history/{session_id} keeps working, degraded but correct,
+        # when Redis is unreachable -- same tradeoff `_store` above already makes.
+        self._owners: dict[str, str] = {}
         self._max_items = max_items_per_session
 
     def get_history(self, session_id: str, limit: int = 10) -> list[dict[str, Any]]:
@@ -37,8 +45,30 @@ class InMemoryFallbackStore:
             self._store[session_id] = self._store[session_id][-self._max_items:]
 
     def clear(self, session_id: str) -> None:
-        """Clears memory for a specific session."""
+        """Clears memory (history AND ownership record) for a specific session."""
         self._store.pop(session_id, None)
+        self._owners.pop(session_id, None)
+
+    def ensure_owner(self, session_id: str, token_hash: str) -> bool:
+        """Sets `session_id`'s owner hash only if it has none yet ("first write wins").
+
+        Safe without an explicit lock: this is plain synchronous code with no `await`
+        between the membership check and the write, and asyncio is single-threaded
+        cooperative concurrency, so no other coroutine can interleave here.
+
+        Returns:
+            True if this call created the record (session_id was ownerless before),
+            False if a record already existed (this call changed nothing).
+        """
+        if session_id in self._owners:
+            return False
+        self._owners[session_id] = token_hash
+        return True
+
+    def verify_owner(self, session_id: str, token_hash: str) -> bool:
+        """True only if `token_hash` matches the stored hash for `session_id`."""
+        stored = self._owners.get(session_id)
+        return stored is not None and secrets.compare_digest(stored, token_hash)
 
 
 class RedisMemoryService:
@@ -102,6 +132,15 @@ class RedisMemoryService:
     def _get_key(self, session_id: str) -> str:
         """Generates namespaced Redis key for session history."""
         return f"gateway:session:{session_id}:messages"
+
+    def _get_owner_key(self, session_id: str) -> str:
+        """Generates namespaced Redis key for a session's ownership credential."""
+        return f"gateway:session:{session_id}:owner"
+
+    @staticmethod
+    def _hash_owner_token(raw_token: str) -> str:
+        """Hashes a raw ownership token for storage (never persist it in plaintext)."""
+        return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
     async def get_history(self, session_id: str, limit: int = 10) -> list[dict[str, Any]]:
         """Retrieves conversational history for the specified session.
@@ -182,22 +221,102 @@ class RedisMemoryService:
         except Exception as exc:
             logger.warning("Failed to persist message to Redis key %s: %s", key, exc)
 
+    async def ensure_session_owner(self, session_id: str) -> Optional[str]:
+        """Mints and persists an ownership credential the FIRST time `session_id` is
+        used (IDOR fix for GET/DELETE /chat/history/{session_id}).
+
+        Idempotent by design: only the call that actually creates the record gets a
+        token back. A returning caller (session_id already owned) gets `None`, which
+        callers use as the signal "nothing new to set as a cookie" -- the browser
+        already holds the one issued on first use.
+
+        The credential is stored as a SHA-256 hash, never in plaintext, with the same
+        TTL as the session's own history (`SESSION_TTL_SECONDS`), and the raw token is
+        generated with `secrets.token_urlsafe` (unguessable; this is the entire IDOR
+        fix, so it must not be predictable).
+
+        Atomicity: the Redis path uses `SET ... NX` (set-if-absent), so two concurrent
+        first-use requests for a brand-new session_id cannot both "win" and hand out
+        two different valid tokens -- exactly one caller gets the real credential.
+
+        Args:
+            session_id: Unique session identifier.
+
+        Returns:
+            The raw token to set as the ownership cookie, or `None` if the session
+            already had an owner (no new cookie needs to be issued).
+        """
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = self._hash_owner_token(raw_token)
+
+        if self._redis_client is None:
+            created = self._fallback_store.ensure_owner(session_id, token_hash)
+            return raw_token if created else None
+
+        key = self._get_owner_key(session_id)
+        try:
+            created = bool(await self._redis_client.set(key, token_hash, nx=True, ex=self.default_ttl))
+        except Exception as exc:
+            logger.warning("Failed to set owner record in Redis for %s: %s. Using fallback store.", key, exc)
+            created = self._fallback_store.ensure_owner(session_id, token_hash)
+            return raw_token if created else None
+
+        if created:
+            # Mirror into the fallback store too (same "always keep fallback in sync"
+            # reasoning as `add_message` above), so a LATER Redis outage that forces
+            # `verify_session_owner` onto the fallback store does not treat an
+            # already-owned session as ownerless. Only done on `created` -- if Redis
+            # says the record already existed, we must NOT overwrite the fallback
+            # store's (possibly different, originally-issued) hash with this call's
+            # freshly generated one.
+            self._fallback_store.ensure_owner(session_id, token_hash)
+            return raw_token
+        return None
+
+    async def verify_session_owner(self, session_id: str, raw_token: Optional[str]) -> bool:
+        """True only if `raw_token` hashes to the stored owner credential for
+        `session_id`. False (never an exception) for a missing/empty token, an
+        unowned session, or a mismatched one -- callers turn any `False` into the
+        same 404, so a missing cookie, a wrong cookie, and a session_id that was
+        never used are all indistinguishable to the caller.
+
+        Args:
+            session_id: Unique session identifier.
+            raw_token: The plaintext ownership cookie value presented by the caller,
+                or `None`/empty when no cookie was sent at all.
+        """
+        if not raw_token:
+            return False
+        candidate_hash = self._hash_owner_token(raw_token)
+
+        if self._redis_client is None:
+            return self._fallback_store.verify_owner(session_id, candidate_hash)
+
+        key = self._get_owner_key(session_id)
+        try:
+            stored_hash = await self._redis_client.get(key)
+            return stored_hash is not None and secrets.compare_digest(stored_hash, candidate_hash)
+        except Exception as exc:
+            logger.warning("Failed to read owner record from Redis for %s: %s. Using fallback store.", key, exc)
+            return self._fallback_store.verify_owner(session_id, candidate_hash)
+
     async def clear_history(self, session_id: str) -> None:
-        """Deletes conversational history for the given session.
+        """Deletes conversational history AND the ownership record for the session.
 
         Args:
             session_id: Unique session identifier.
         """
-        self._fallback_store.clear(session_id)
+        self._fallback_store.clear(session_id)  # clears both history and owner record
 
         if self._redis_client is None:
             return
 
         key = self._get_key(session_id)
+        owner_key = self._get_owner_key(session_id)
         try:
-            await self._redis_client.delete(key)
+            await self._redis_client.delete(key, owner_key)
         except Exception as exc:
-            logger.warning("Failed to delete Redis key %s: %s", key, exc)
+            logger.warning("Failed to delete Redis key(s) %s / %s: %s", key, owner_key, exc)
 
     async def health_check(self) -> bool:
         """Verifies operational status of the Redis connection."""

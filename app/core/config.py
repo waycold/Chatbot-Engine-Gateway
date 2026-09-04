@@ -1,7 +1,7 @@
 from functools import lru_cache
 import json
 from typing import Any
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -177,7 +177,13 @@ class Settings(BaseSettings):
     )
     ENABLE_MOCK_FALLBACK: bool = Field(
         default=False,
-        description="When False, backend service errors return structured error responses instead of synthetic mock data",
+        description=(
+            "When False, backend service errors return structured error responses instead of "
+            "synthetic mock data. The bare Field default above only applies when no "
+            "environment-conditional default could be computed (see "
+            "`_default_enable_mock_fallback` below); an explicit value from any source "
+            "(process env, .env file, constructor kwarg) always wins over both."
+        ),
     )
 
     # --- CORS Configuration ---
@@ -185,6 +191,63 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:3000", "http://localhost:8000", "http://127.0.0.1:3000", "http://127.0.0.1:8000"],
         description="List of origins allowed to make Cross-Origin requests",
     )
+
+    # --- Rate Limiting (public, LLM-backed chat endpoints) ---
+    # POST /chat and POST /chat/stream stay public by design (no internal-secret gate,
+    # no auth token) -- these two numbers are the entire abuse/cost control for them.
+    # Both are read fresh on EVERY request (see app/core/rate_limit.py's dynamic
+    # `chat_rate_limit_value` / `chat_rate_limit_per_ip_value`), so a test can raise
+    # either via a plain `monkeypatch.setattr(settings, "RATE_LIMIT_...", <n>)` with no
+    # app restart -- see tests/test_chat_security.py.
+    RATE_LIMIT_CHAT_PER_MINUTE: int = Field(
+        default=20,
+        description=(
+            "Primary limit for POST /chat and POST /chat/stream, keyed by the "
+            "request body's session_id (falls back to caller IP only if the body "
+            "cannot be recovered -- see app.core.rate_limit.session_or_ip_key). 20/min "
+            "is roughly one message every 3 seconds sustained: comfortably above real "
+            "human typing/reading pace for a single conversation (including a few "
+            "retries), while still bounding how much LLM spend one session identity "
+            "can rack up before being cut off."
+        ),
+    )
+    RATE_LIMIT_CHAT_PER_MINUTE_PER_IP: int = Field(
+        default=60,
+        description=(
+            "Secondary backstop for POST /chat and POST /chat/stream, keyed by caller "
+            "IP regardless of session_id -- closes the trivial bypass of rotating "
+            "session_id per request to dodge the per-session limit above. Set to 3x "
+            "the per-session default so a handful of legitimate concurrent sessions "
+            "behind one shared/NAT IP (an office, a campus network) are not punished "
+            "for each other's traffic, while a single scripted abuser rotating "
+            "session_id is still capped well short of an unbounded LLM bill."
+        ),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_enable_mock_fallback(cls, data: Any) -> Any:
+        """Environment-conditional default for ENABLE_MOCK_FALLBACK (defense in depth).
+
+        Fills in a safe default ONLY when ENABLE_MOCK_FALLBACK was not explicitly
+        supplied by any source (process env, .env file, or constructor kwarg) --
+        pydantic-settings has already merged every source into `data` by the time a
+        "before" model validator runs, so an explicit value of any kind (including an
+        explicit false) is present in `data` and is left untouched here.
+
+        When ENVIRONMENT is "production", the effective default stays False so
+        synthetic/mock data can never silently leak into a live response even if a
+        stripped-down production env is missing this var entirely. For any other
+        ENVIRONMENT value (development, staging, test, or unset -- which falls back to
+        the ENVIRONMENT field's own "development" default), the effective default is
+        True so a minimal local/dev env still degrades gracefully when the Django
+        backend is unreachable. Uses the same exact-match casing convention as the
+        existing `ENVIRONMENT == "development"` check in app/services/django_api.py.
+        """
+        if isinstance(data, dict) and "ENABLE_MOCK_FALLBACK" not in data:
+            environment = data.get("ENVIRONMENT", cls.model_fields["ENVIRONMENT"].default)
+            data["ENABLE_MOCK_FALLBACK"] = str(environment) != "production"
+        return data
 
     @field_validator("BACKEND_CORS_ORIGINS", mode="before")
     @classmethod
