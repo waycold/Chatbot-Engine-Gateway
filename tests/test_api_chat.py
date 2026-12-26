@@ -336,3 +336,45 @@ class TestChatValidationAndErrors:
 
         assert response.status_code == status.HTTP_504_GATEWAY_TIMEOUT
         assert response.json()["detail"] == "LLM generation timed out."
+
+
+class TestStrictAgentIdAndMessageValidation:
+    """Covers HTTP 422 (missing/blank agent_id, >4000 char message) and HTTP 404 (unregistered agent_id)."""
+
+    @pytest.mark.parametrize("endpoint", [CHAT_URL, STREAM_URL])
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"session_id": "s_val", "message": "hello"},
+            {"agent_id": "", "session_id": "s_val", "message": "hello"},
+            {"agent_id": "   ", "session_id": "s_val", "message": "hello"},
+            {"agent_id": "ecommerce", "session_id": "s_val", "message": "x" * 4001},
+        ],
+        ids=["missing_agent_id", "empty_agent_id", "blank_agent_id", "message_too_long"],
+    )
+    def test_invalid_agent_id_or_oversized_message_returns_422(
+        self,
+        sync_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        endpoint: str,
+        payload: dict[str, Any],
+    ) -> None:
+        _install_mock_dispatcher(monkeypatch)
+        response = sync_client.post(endpoint, json=payload)
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+    @pytest.mark.parametrize("endpoint", [CHAT_URL, STREAM_URL])
+    @pytest.mark.parametrize("bad_agent_id", ["auto", "default", "general", "unknown"])
+    def test_unregistered_agent_id_returns_404(
+        self,
+        sync_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        endpoint: str,
+        bad_agent_id: str,
+    ) -> None:
+        _install_mock_dispatcher(monkeypatch)
+        response = sync_client.post(
+            endpoint,
+            json={"agent_id": bad_agent_id, "session_id": "s_404", "message": "hello"},
+        )
+        assert response.status_code == status.HTTP_404_NOT_FOUND

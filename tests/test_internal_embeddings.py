@@ -87,10 +87,10 @@ class RecordingDjangoService:
 def _default_tasks() -> list[dict[str, Any]]:
     """Builds a four-task outbox batch where exactly one text is poisoned."""
     return [
-        {"task_id": "emb_001", "item_id": 1, "text": "Cloud AI Service. Category: Services.", "content_hash": "sha256:a"},
-        {"task_id": "emb_002", "item_id": 2, "text": "POISON DevOps Consulting.", "content_hash": "sha256:b"},
-        {"task_id": "emb_003", "item_id": 3, "text": "FastAPI Course. Category: Courses.", "content_hash": "sha256:c"},
-        {"task_id": "emb_004", "item_id": 4, "text": "LLM Module. Category: Software.", "content_hash": "sha256:d"},
+        {"task_id": "emb_001", "item_id": 1, "text": "Sony WH-1000XM5. Category: Audio.", "content_hash": "sha256:a"},
+        {"task_id": "emb_002", "item_id": 2, "text": "POISON Apple AirPods Pro 2.", "content_hash": "sha256:b"},
+        {"task_id": "emb_003", "item_id": 3, "text": "Logitech MX Master 3S. Category: Accessories.", "content_hash": "sha256:c"},
+        {"task_id": "emb_004", "item_id": 4, "text": "Samsung 990 Pro SSD. Category: Computers.", "content_hash": "sha256:d"},
     ]
 
 
@@ -374,8 +374,8 @@ class TestProcessPendingEmbeddings:
     ) -> None:
         """Protects the outbox when a pending task omits item_id (None)."""
         tasks = [
-            {"task_id": "emb_missing_id", "item_id": None, "text": "Cloud AI Service.", "content_hash": "sha256:x"},
-            {"task_id": "emb_ok", "item_id": 2, "text": "FastAPI Course.", "content_hash": "sha256:y"},
+            {"task_id": "emb_missing_id", "item_id": None, "text": "Sony WH-1000XM5.", "content_hash": "sha256:x"},
+            {"task_id": "emb_ok", "item_id": 2, "text": "Apple AirPods Pro 2.", "content_hash": "sha256:y"},
         ]
         django = RecordingDjangoService(tasks=tasks)
         embedder = RecordingEmbeddingService()

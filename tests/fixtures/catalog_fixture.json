@@ -1,0 +1,204 @@
+{
+  "_comment": "Shared retail catalog fixture for development mocks and offline tests. Every 'slug' is strictly slugify(title) (lowercase, accents stripped, non-alphanumerics collapsed to single hyphens) because the chat widget builds links as /product/<slug>/. Items 9 and 12 intentionally carry stock 0 so in_stock_only filtering tests exercise real exclusions.",
+  "version": 2,
+  "items": [
+    {
+      "id": 1,
+      "title": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones",
+      "slug": "sony-wh-1000xm5-wireless-noise-canceling-headphones",
+      "price": 348.0,
+      "currency": "USD",
+      "stock": 24,
+      "brand": "Sony",
+      "category": "Audio",
+      "description": "Over-ear wireless headphones with dual processors and eight microphones for industry-leading active noise cancellation. Delivers up to 30 hours of battery life with quick charging, multipoint Bluetooth connectivity, LDAC high-resolution audio support, and crystal-clear hands-free call pickup. Lightweight synthetic leather earpads ensure all-day comfort for commuting, studio listening, or travel."
+    },
+    {
+      "id": 2,
+      "title": "Apple AirPods Pro 2 USB-C",
+      "slug": "apple-airpods-pro-2-usb-c",
+      "price": 229.0,
+      "currency": "USD",
+      "stock": 18,
+      "brand": "Apple",
+      "category": "Audio",
+      "description": "Active noise-canceling true wireless earbuds powered by the H2 chip with adaptive transparency and personalized spatial audio. Features a dust-, sweat-, and water-resistant MagSafe Charging Case with USB-C, built-in speaker for Find My alerts, and Precision Finding. Includes four pairs of silicone ear tips for a secure acoustic seal."
+    },
+    {
+      "id": 3,
+      "title": "Logitech MX Master 3S Wireless Mouse",
+      "slug": "logitech-mx-master-3s-wireless-mouse",
+      "price": 99.99,
+      "currency": "USD",
+      "stock": 42,
+      "brand": "Logitech",
+      "category": "Accessories",
+      "description": "Ergonomic performance wireless mouse featuring an 8000 DPI track-on-glass optical sensor and ultra-quiet tactile clicks. The electromagnetic MagSpeed wheel scrolls up to 1000 lines per second with near-silent precision. Pairs with up to three computers across Windows, macOS, and Linux via Bluetooth or Logi Bolt USB receiver with USB-C fast charging."
+    },
+    {
+      "id": 4,
+      "title": "Samsung 990 Pro 2TB NVMe SSD",
+      "slug": "samsung-990-pro-2tb-nvme-ssd",
+      "price": 169.99,
+      "currency": "USD",
+      "stock": 15,
+      "brand": "Samsung",
+      "category": "Computers",
+      "description": "High-speed PCIe 4.0 M.2 NVMe internal solid-state drive built for demanding gaming rigs, 4K video editing, and workstation workloads. Achieves sequential read speeds up to 7450 MB/s and write speeds up to 6900 MB/s with improved thermal control via a nickel-coated controller and smart heat-spreader label."
+    },
+    {
+      "id": 5,
+      "title": "Anker Nano II 65W USB-C Charger",
+      "slug": "anker-nano-ii-65w-usb-c-charger",
+      "price": 39.99,
+      "currency": "USD",
+      "stock": 45,
+      "brand": "Anker",
+      "category": "Accessories",
+      "description": "Compact 3-port GaN wall charger capable of delivering up to 65W to charge a laptop, tablet, and smartphone simultaneously from a single outlet. Foldable prongs and pocket-sized engineering make it ideal for travel bags, while ActiveShield temperature monitoring protects connected devices."
+    },
+    {
+      "id": 6,
+      "title": "Keychron K2 Pro Mechanical Keyboard",
+      "slug": "keychron-k2-pro-mechanical-keyboard",
+      "price": 89.99,
+      "currency": "USD",
+      "stock": 22,
+      "brand": "Keychron",
+      "category": "Computers",
+      "description": "Compact 75% wireless mechanical keyboard with hot-swappable tactile switches, PBT double-shot keycaps, and QMK/VIA programmability. Switches effortlessly between macOS and Windows layouts and connects to up to three devices over Bluetooth 5.1 or low-latency USB-C wired mode with white backlighting."
+    },
+    {
+      "id": 7,
+      "title": "Nintendo Switch OLED Console",
+      "slug": "nintendo-switch-oled-console",
+      "price": 349.99,
+      "currency": "USD",
+      "stock": 12,
+      "brand": "Nintendo",
+      "category": "Gaming",
+      "description": "Hybrid gaming console featuring a vibrant 7-inch OLED display, wide adjustable tabletop stand, enhanced onboard speakers, and 64 GB of internal storage. The included dock adds a wired LAN port for stable online play, seamlessly transitioning between handheld, tabletop, and TV gaming modes."
+    },
+    {
+      "id": 8,
+      "title": "Bose SoundLink Flex Bluetooth Speaker",
+      "slug": "bose-soundlink-flex-bluetooth-speaker",
+      "price": 149.0,
+      "currency": "USD",
+      "stock": 19,
+      "brand": "Bose",
+      "category": "Audio",
+      "description": "Rugged portable Bluetooth speaker engineered with PositionIQ technology that automatically optimizes sound whether standing upright, hanging, or lying flat. IP67 waterproof and dustproof construction floats in water and resists drops, offering up to 12 hours of rich, balanced audio playback per charge."
+    },
+    {
+      "id": 9,
+      "title": "Samsung 65-Inch OLED 4K Smart TV",
+      "slug": "samsung-65-inch-oled-4k-smart-tv",
+      "price": 1599.99,
+      "currency": "USD",
+      "stock": 0,
+      "brand": "Samsung",
+      "category": "Electronics",
+      "description": "Ultra-thin 65-inch 4K OLED smart television delivering infinite contrast, vibrant quantum HDR highlights, and a 120Hz native refresh rate for cinema and console gaming. Equipped with four HDMI 2.1 ports, Dolby Atmos object-tracking audio, and a solar-powered minimalist remote."
+    },
+    {
+      "id": 10,
+      "title": "Apple MacBook Air 13-Inch M3",
+      "slug": "apple-macbook-air-13-inch-m3",
+      "price": 1099.0,
+      "currency": "USD",
+      "stock": 9,
+      "brand": "Apple",
+      "category": "Computers",
+      "description": "Fanless ultraportable laptop featuring the M3 chip with an 8-core CPU and 10-core GPU, 16 GB unified memory, and 256 GB SSD storage. Offers a crisp 13.6-inch Liquid Retina display, MagSafe 3 charging, dual external display support with the lid closed, and up to 18 hours of battery life."
+    },
+    {
+      "id": 11,
+      "title": "Sony DualSense Wireless Controller",
+      "slug": "sony-dualsense-wireless-controller",
+      "price": 69.99,
+      "currency": "USD",
+      "stock": 35,
+      "brand": "Sony",
+      "category": "Gaming",
+      "description": "Precision gaming controller featuring immersive haptic feedback, dynamic adaptive triggers, a built-in microphone array, and a comfortable textured grip. Compatible with PS5 consoles as well as Windows PC, macOS, and mobile devices over Bluetooth or USB-C."
+    },
+    {
+      "id": 12,
+      "title": "Bose QuietComfort Ultra Earbuds",
+      "slug": "bose-quietcomfort-ultra-earbuds",
+      "price": 299.0,
+      "currency": "USD",
+      "stock": 0,
+      "brand": "Bose",
+      "category": "Audio",
+      "description": "Flagship noise-canceling earbuds combining CustomTune sound calibration with spatialized Immersive Audio modes. Soft stability bands provide a customized ergonomic fit, while IPX4 water resistance and up to 24 hours of total battery life with the charging case support daily commutes and workouts."
+    },
+    {
+      "id": 13,
+      "title": "Logitech C920x HD Pro Webcam",
+      "slug": "logitech-c920x-hd-pro-webcam",
+      "price": 69.99,
+      "currency": "USD",
+      "stock": 28,
+      "brand": "Logitech",
+      "category": "Electronics",
+      "description": "Full HD 1080p webcam with five-element glass lens, fast autofocus, and automatic low-light correction for sharp video conferencing and live streaming. Dual omnidirectional microphones capture clear stereo audio, paired with a universal monitor clip and tripod-ready mount."
+    },
+    {
+      "id": 14,
+      "title": "Anker Eufy Clean X8 Pro Robot Vacuum",
+      "slug": "anker-eufy-clean-x8-pro-robot-vacuum",
+      "price": 499.99,
+      "currency": "USD",
+      "stock": 3,
+      "brand": "Anker",
+      "category": "Home & Kitchen",
+      "description": "Twin-turbine robot vacuum and mop with 2x4000 Pa suction power designed for deep carpet cleaning and pet hair removal. Features an active detangling roller brush, precise laser navigation with multi-floor mapping, and a self-empty docking station that holds weeks of debris."
+    },
+    {
+      "id": 15,
+      "title": "Nintendo Switch Pro Controller",
+      "slug": "nintendo-switch-pro-controller",
+      "price": 69.99,
+      "currency": "USD",
+      "stock": 16,
+      "brand": "Nintendo",
+      "category": "Gaming",
+      "description": "Full-size wireless game controller engineered for marathon TV and tabletop sessions. Includes motion controls, HD rumble, built-in NFC reader support, responsive face buttons, and an internal rechargeable battery rated for up to 40 hours of continuous play."
+    },
+    {
+      "id": 16,
+      "title": "Samsung Bespoke Jet Cordless Vacuum",
+      "slug": "samsung-bespoke-jet-cordless-vacuum",
+      "price": 549.99,
+      "currency": "USD",
+      "stock": 4,
+      "brand": "Samsung",
+      "category": "Home & Kitchen",
+      "description": "Lightweight cordless stick vacuum with 210W digital inverter suction power, multi-layered HEPA filtration, and an All-in-One Clean Station that automatically empties and recharges the battery. Includes motorized floor and pet tools for effortless cleaning across hardwood and rugs."
+    },
+    {
+      "id": 17,
+      "title": "Apple Watch Series 10 GPS 42mm",
+      "slug": "apple-watch-series-10-gps-42mm",
+      "price": 399.0,
+      "currency": "USD",
+      "stock": 14,
+      "brand": "Apple",
+      "category": "Electronics",
+      "description": "Slim aluminum smartwatch featuring a wide-angle Always-On Retina display, comprehensive health and sleep sensors, crash detection, and swim-proof 50m water resistance. Charges to 80% in about 30 minutes and tracks workouts, heart rate zones, and daily activity seamlessly."
+    },
+    {
+      "id": 18,
+      "title": "Keychron Q1 Max Custom Mechanical Keyboard",
+      "slug": "keychron-q1-max-custom-mechanical-keyboard",
+      "price": 209.0,
+      "currency": "USD",
+      "stock": 7,
+      "brand": "Keychron",
+      "category": "Accessories",
+      "description": "CNC-machined aluminum wireless mechanical keyboard featuring a double-gasket mount design, multi-layer acoustic foam dampening, a programmable rotary knob, and 2.4 GHz wireless plus Bluetooth connectivity. Fully customizable through open-source QMK/VIA firmware for desktop enthusiasts."
+    }
+  ]
+}

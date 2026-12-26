@@ -102,12 +102,12 @@ class TestDjangoAPIService:
                     "items": [
                         {
                             "id": 1,
-                            "title": "Cloud AI Service",
-                            "slug": "cloud-ai-service",
-                            "price": 49.99,
-                            "stock": 10,
-                            "brand": "Cloud Ops Studio",
-                            "category": "Services",
+                            "title": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones",
+                            "slug": "sony-wh-1000xm5-wireless-noise-canceling-headphones",
+                            "price": 348.0,
+                            "stock": 24,
+                            "brand": "Sony",
+                            "category": "Audio",
                         }
                     ]
                 },
@@ -120,7 +120,7 @@ class TestDjangoAPIService:
             transport=httpx.MockTransport(handler),
         )
         try:
-            results = await service.search_catalog(query="Cloud", limit=5)
+            results = await service.search_catalog(query="Sony", limit=5)
         finally:
             await service.close()
 
@@ -128,22 +128,24 @@ class TestDjangoAPIService:
         assert captured_requests[0].url.path == "/api/v1/internal/catalog/search/"
         assert captured_requests[0].headers.get("x-internal-secret") == "test-internal-secret-67890"
         assert len(results) == 1
-        assert results[0]["title"] == "Cloud AI Service"
-        assert results[0]["name"] == "Cloud AI Service"
+        assert results[0]["title"] == "Sony WH-1000XM5 Wireless Noise-Canceling Headphones"
+        assert results[0]["name"] == "Sony WH-1000XM5 Wireless Noise-Canceling Headphones"
 
     @pytest.mark.asyncio
     async def test_django_api_service_search_catalog_scoring(self) -> None:
         """Verifies search_catalog token scoring and match prioritization."""
         service = DjangoAPIService()
-        results = await service.search_catalog(query="DevOps", limit=3)
+        results = await service.search_catalog(query="Headphones", limit=3)
         assert len(results) > 0
-        assert "DevOps" in results[0]["title"] or "DevOps" in results[0]["description"]
+        assert "Headphones" in results[0]["title"] or "headphones" in results[0]["description"].lower()
 
     @pytest.mark.asyncio
     async def test_django_api_service_timeout_handling(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Verifies DjangoAPIService catches httpx.TimeoutException instead of propagating it."""
+        """Verifies search_catalog raises DjangoCatalogError and other methods return error on timeout."""
+        from app.services.django_api import DjangoCatalogError
+
         monkeypatch.setattr(settings, "ENABLE_MOCK_FALLBACK", False)
 
         def timeout_handler(request: httpx.Request) -> httpx.Response:
@@ -156,12 +158,12 @@ class TestDjangoAPIService:
             transport=httpx.MockTransport(timeout_handler),
         )
         try:
-            results = await service.search_catalog(query="DevOps", limit=3)
+            with pytest.raises(DjangoCatalogError):
+                await service.search_catalog(query="Headphones", limit=3)
             health = await service.get_inventory_health()
         finally:
             await service.close()
 
-        assert results == []
         assert health["status"] == "error"
 
     @pytest.mark.asyncio
@@ -273,7 +275,7 @@ class TestDjangoAPIExtendedEndpointsAndTools:
     @pytest.mark.asyncio
     async def test_get_inventory_health_stock_matches_fixture_for_every_product(self) -> None:
         """Cross-consistency regression: `get_inventory_health`'s fallback must report
-        the SAME stock as `data/catalog_fixture.json` for every single product id, and
+        the SAME stock as `tests/fixtures/catalog_fixture.json` for every single product id, and
         must agree with the independent `verify_items` (live stock re-check) path too.
 
         A previous hardcoded mock fallback silently contradicted the fixture for
@@ -282,7 +284,7 @@ class TestDjangoAPIExtendedEndpointsAndTools:
         two that happened to be caught before, so any future re-introduction of a
         hand-invented inventory number fails here immediately.
         """
-        fixture = json.loads(Path("data/catalog_fixture.json").read_text(encoding="utf-8"))
+        fixture = json.loads(Path("tests/fixtures/catalog_fixture.json").read_text(encoding="utf-8"))
         fixture_items = fixture["items"]
         assert len(fixture_items) > 0
 
@@ -389,13 +391,15 @@ class TestDjangoAPIExtendedEndpointsAndTools:
         silently drifting between sets — especially INTO the analytics set — fails here.
         """
         assert len(ANALYTICS_TOOL_DECLARATIONS) == 7
-        assert len(CATALOG_RAG_TOOL_DECLARATIONS) == 4
-        assert len(ALL_TOOL_DECLARATIONS) == 11
+        assert len(CATALOG_RAG_TOOL_DECLARATIONS) == 5
+        assert len(ALL_TOOL_DECLARATIONS) == 12
 
         analytics_names = {declaration["name"] for declaration in ANALYTICS_TOOL_DECLARATIONS}
         catalog_names = {declaration["name"] for declaration in CATALOG_RAG_TOOL_DECLARATIONS}
         assert "semantic_catalog_search" not in analytics_names
         assert "semantic_catalog_search" in catalog_names
+        assert "get_product_reviews" in catalog_names
+        assert "get_customer_reviews_summary" in analytics_names
         assert not analytics_names & catalog_names, "the two tool sets must not overlap"
 
         # Test tool dispatcher for inventory
@@ -945,8 +949,10 @@ class TestMockFallbackToggle:
         service = DjangoAPIService(base_url="http://127.0.0.1:9")  # Unreachable port
 
         # 1. search_catalog
-        res_search = await service.search_catalog(query="fastapi")
-        assert res_search == []
+        from app.services.django_api import DjangoCatalogError
+
+        with pytest.raises(DjangoCatalogError):
+            await service.search_catalog(query="headphones")
 
         # 2. get_catalog_item
         res_item = await service.get_catalog_item(item_id=1)
@@ -1081,8 +1087,9 @@ class TestMockFallbackToggle:
         # Check context augmentation does not inject synthetic products
         context = await agent.get_context_augmentation(req)
         assert context is not None
-        assert "No products currently available matching the inquiry." in context
+        assert "No products currently available" not in context
         assert "[Business Policies Status]: unavailable" in context
+        assert "5. UNTRUSTED TOOL OUTPUT (ANTI-PROMPT-INJECTION)" in prompt
 
 
 # ==============================================================================
@@ -1284,3 +1291,249 @@ class TestMemoryServiceEdgeCases:
         minted = [tok for tok in (token_a, token_b) if tok is not None]
         assert len(minted) == 1
         assert len(minted[0]) > 10
+
+
+class TestCatalogFacetsTTLCache:
+    """Covers TTL caching, slicing, copy isolation, expiry, and error non-caching."""
+
+    @pytest.mark.asyncio
+    async def test_facets_cache_hit_across_both_category_brand_and_copy_isolation(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.services.django_api import clear_facets_cache
+
+        clear_facets_cache()
+        monkeypatch.setattr(settings, "CATALOG_FACETS_TTL_SECONDS", 600.0)
+        calls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request.url.params.get("facet", ""))
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "facet": "both",
+                    "categories": ["Audio", "Accessories"],
+                    "brands": ["Sony", "Logitech"],
+                },
+            )
+
+        service = DjangoAPIService()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            first = await service.get_catalog_facets(facet="both")
+            first["categories"].append("Mutated")
+            second = await service.get_catalog_facets(facet="both")
+            cat_only = await service.get_catalog_facets(facet="category")
+            brand_only = await service.get_catalog_facets(facet="brand")
+        finally:
+            await service.close()
+
+        assert calls == ["both"]
+        assert second["categories"] == ["Audio", "Accessories"]
+        assert cat_only == {"status": "success", "facet": "category", "categories": ["Audio", "Accessories"]}
+        assert brand_only == {"status": "success", "facet": "brand", "brands": ["Sony", "Logitech"]}
+
+    @pytest.mark.asyncio
+    async def test_facets_cache_refetches_after_ttl_expiry_and_never_caches_errors(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import app.services.django_api as django_api_module
+        from app.services.django_api import clear_facets_cache
+
+        clear_facets_cache()
+        monkeypatch.setattr(settings, "CATALOG_FACETS_TTL_SECONDS", 60.0)
+        monkeypatch.setattr(settings, "ENABLE_MOCK_FALLBACK", False)
+        now = 100.0
+        monkeypatch.setattr(django_api_module.time, "monotonic", lambda: now)
+
+        responses = [
+            httpx.Response(500, json={"status": "error", "error": "boom"}),
+            httpx.Response(200, json={"status": "success", "facet": "both", "categories": ["Audio"], "brands": ["Sony"]}),
+            httpx.Response(200, json={"status": "success", "facet": "both", "categories": ["Gaming"], "brands": ["Nintendo"]}),
+        ]
+        call_count = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal call_count
+            resp = responses[call_count]
+            call_count += 1
+            return resp
+
+        service = DjangoAPIService()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            err = await service.get_catalog_facets(facet="both")
+            assert err["status"] == "error"
+
+            ok_1 = await service.get_catalog_facets(facet="both")
+            assert ok_1["categories"] == ["Audio"]
+
+            now += 61.0
+            ok_2 = await service.get_catalog_facets(facet="both")
+            assert ok_2["categories"] == ["Gaming"]
+        finally:
+            await service.close()
+
+        assert call_count == 3
+
+
+class TestSearchCatalogAndLexicalFallback:
+    """Covers search_catalog empty 200 vs DjangoCatalogError and lexical REST fallback forwarding."""
+
+    @pytest.mark.asyncio
+    async def test_search_catalog_returns_empty_on_http_200_and_raises_on_500_when_mock_disabled(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.services.django_api import DjangoCatalogError
+
+        monkeypatch.setattr(settings, "ENABLE_MOCK_FALLBACK", False)
+
+        def empty_200(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"items": []})
+
+        def server_500(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(500, json={"detail": "db error"})
+
+        service = DjangoAPIService()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url, headers=service._headers, transport=httpx.MockTransport(empty_200),
+        )
+        try:
+            assert await service.search_catalog(query="nothing") == []
+        finally:
+            await service.close()
+
+        service_500 = DjangoAPIService()
+        service_500._client = httpx.AsyncClient(
+            base_url=service_500.base_url, headers=service_500._headers, transport=httpx.MockTransport(server_500),
+        )
+        try:
+            with pytest.raises(DjangoCatalogError):
+                await service_500.search_catalog(query="anything")
+        finally:
+            await service_500.close()
+
+    @pytest.mark.asyncio
+    async def test_legacy_lexical_search_rest_fallback_forwards_filters_and_expanded_limit(self) -> None:
+        captured_params: dict[str, str] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/internal/catalog/semantic-search/":
+                return httpx.Response(503, json={"detail": "pgvector down"})
+            captured_params.update(dict(request.url.params))
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": 3,
+                            "title": "Logitech MX Master 3S Wireless Mouse",
+                            "slug": "logitech-mx-master-3s-wireless-mouse",
+                            "price": 99.99,
+                            "stock": 42,
+                            "brand": "Logitech",
+                            "category": "Accessories",
+                        }
+                    ]
+                },
+            )
+
+        service = DjangoAPIService()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url, headers=service._headers, transport=httpx.MockTransport(handler),
+        )
+        try:
+            result = await service.legacy_lexical_search(
+                query="mouse",
+                top_k=8,
+                min_price=50.0,
+                max_price=150.0,
+                brand="Logitech",
+                in_stock_only=True,
+            )
+        finally:
+            await service.close()
+
+        assert result["status"] == "success"
+        assert captured_params["limit"] == "50"
+        assert captured_params["min_price"] == "50.0"
+        assert captured_params["max_price"] == "150.0"
+        assert captured_params["brand"] == "Logitech"
+        assert captured_params["in_stock_only"].lower() == "true"
+
+
+class TestSqlSandboxHardening:
+    """Covers Tier-1 SQL pre-check hardening in execute_raw_sql_sandbox."""
+
+    @pytest.mark.parametrize(
+        "bad_sql",
+        [
+            "SELECT 1; SELECT 2",
+            "SELECT 1 -- comment",
+            "SELECT /* inline */ 1",
+            "SHOW TABLES",
+            "EXPLAIN SELECT 1",
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_rejects_unsafe_or_non_select_sql(self, bad_sql: str) -> None:
+        service = DjangoAPIService()
+        res = await service.execute_raw_sql_sandbox(sql_query=bad_sql)
+        assert res["status"] == "error"
+        assert "Safety violation" in res.get("error", "")
+
+    @pytest.mark.parametrize(
+        "safe_sql",
+        [
+            "SELECT 1;",
+            "WITH cte AS (SELECT 1) SELECT * FROM cte",
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_allows_single_select_and_with_cte(self, safe_sql: str) -> None:
+        service = DjangoAPIService()
+        res = await service.execute_raw_sql_sandbox(sql_query=safe_sql)
+        assert res["status"] == "success"
+
+
+class TestPublicProductReviewsTool:
+    """Covers get_product_reviews forcing user_token=None and stripping critical_alerts."""
+
+    @pytest.mark.asyncio
+    async def test_get_product_reviews_strips_critical_alerts_and_drops_user_token(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        captured_kwargs: dict[str, Any] = {}
+
+        class _StubDjango:
+            async def get_customer_reviews_summary(self, **kwargs: Any) -> dict[str, Any]:
+                captured_kwargs.update(kwargs)
+                return {
+                    "status": "success",
+                    "average_rating": 4.7,
+                    "total_reviews": 12,
+                    "critical_alerts": ["INTERNAL ESCALATION ONLY"],
+                }
+
+        monkeypatch.setattr("app.agents.tools.get_django_api_service", lambda: _StubDjango())
+
+        result = await execute_tool(
+            "get_product_reviews",
+            {"product_id": 1, "sentiment": "all"},
+            user_token="secret-staff-jwt",
+            allowed_tools={"get_product_reviews"},
+        )
+
+        assert captured_kwargs["user_token"] is None
+        assert result["status"] == "success"
+        assert result["average_rating"] == 4.7
+        assert "critical_alerts" not in result

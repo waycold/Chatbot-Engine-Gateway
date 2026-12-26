@@ -45,7 +45,7 @@ class TestSearchOutcomeCounter:
         django = HealthyDjangoService()
 
         result = await semantic_catalog_search_with_fallback(
-            query="curso de fastapi",
+            query="wireless headphones",
             embedding_service=mock_embedding_service,
             django_service=django,
         )
@@ -63,7 +63,7 @@ class TestSearchOutcomeCounter:
     ) -> None:
         """pgvector down but keyword search still serving must count as `lexical_degraded`."""
         result = await semantic_catalog_search_with_fallback(
-            query="curso de fastapi",
+            query="wireless headphones",
             embedding_service=mock_embedding_service,
             django_service=failing_django_service,
         )
@@ -82,7 +82,7 @@ class TestSearchOutcomeCounter:
         django = TotallyDownDjangoService()
 
         result = await semantic_catalog_search_with_fallback(
-            query="curso de fastapi",
+            query="wireless headphones",
             embedding_service=mock_embedding_service,
             django_service=django,
         )
@@ -105,7 +105,7 @@ class TestSearchOutcomeCounter:
         the request is the correct double, not one that asserts lexical must stay idle.
         """
         result = await semantic_catalog_search_with_fallback(
-            query="curso de fastapi",
+            query="wireless headphones",
             embedding_service=failing_embedding_service,
             django_service=failing_django_service,
         )
@@ -121,7 +121,7 @@ class TestSearchOutcomeCounter:
         """N separate degraded calls must leave the counter reading exactly N, not 1 or N+baseline."""
         for _ in range(5):
             result = await semantic_catalog_search_with_fallback(
-                query="curso de fastapi",
+                query="wireless headphones",
                 embedding_service=mock_embedding_service,
                 django_service=failing_django_service,
             )
@@ -211,7 +211,7 @@ class TestSearchStatsEndpoint:
         degradation_count = 4
         for _ in range(degradation_count):
             result = await semantic_catalog_search_with_fallback(
-                query="curso de fastapi",
+                query="wireless headphones",
                 embedding_service=mock_embedding_service,
                 django_service=failing_django_service,
             )

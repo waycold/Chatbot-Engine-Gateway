@@ -46,7 +46,7 @@ except ImportError:
 # The token ceiling of the fallback embedding model (gemini-embedding-001).
 FALLBACK_MODEL_TOKEN_LIMIT = 2048
 
-DEFAULT_FIXTURE_PATH = "data/catalog_fixture.json"
+DEFAULT_FIXTURE_PATH = "tests/fixtures/catalog_fixture.json"
 DEFAULT_SAMPLE_LIMIT = 25
 DEFAULT_MODEL = "gemini-embedding-001"
 

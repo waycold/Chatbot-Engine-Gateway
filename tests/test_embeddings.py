@@ -141,7 +141,7 @@ class TestEmbeddingArgumentValidation:
         """
         service, embed_mock = _service_with_client()
         with pytest.raises(ValueError):
-            await service.embed_text("un curso de fastapi", task_type=bad_task_type)
+            await service.embed_text("wireless headphones", task_type=bad_task_type)
         embed_mock.assert_not_awaited()
 
     @pytest.mark.parametrize("bad_text", ["", "   ", "\n\t \r\n"])
@@ -170,7 +170,7 @@ class TestAsymmetricTaskTypes:
         type on both sides of retrieval degrades recall with no error anywhere.
         """
         service, embed_mock = _service_with_client()
-        await service.embed_document("Curso Avanzado de FastAPI & Microservicios")
+        await service.embed_document("Sony WH-1000XM5 Wireless Noise-Canceling Headphones")
 
         assert _task_type_of(embed_mock.await_args.kwargs["config"]) == "RETRIEVAL_DOCUMENT"
 
@@ -237,9 +237,9 @@ class TestEmbeddingTruncation:
     async def test_short_text_is_passed_through_untruncated_and_stripped(self) -> None:
         """Protects normal-sized inputs from being mangled by the truncation guard."""
         service, embed_mock = _service_with_client()
-        await service.embed_query("  Curso de FastAPI  ")
+        await service.embed_query("  Wireless Headphones  ")
 
-        assert embed_mock.await_args.kwargs["contents"] == "Curso de FastAPI"
+        assert embed_mock.await_args.kwargs["contents"] == "Wireless Headphones"
 
 
 # ==============================================================================

@@ -35,7 +35,7 @@ EMBEDDINGS_STATUS_URL = f"{settings.API_V1_STR}/internal/embeddings/status"
 SEARCH_STATS_URL = f"{settings.API_V1_STR}/internal/search/stats"
 INTERNAL_HEADERS = {"X-Internal-Secret": TEST_INTERNAL_SECRET}
 REQUIRED_FIXTURE_KEYS = {"id", "title", "slug", "price", "stock", "brand", "category"}
-CATALOG_FIXTURE_PATH = Path(__file__).resolve().parents[1] / "data" / "catalog_fixture.json"
+CATALOG_FIXTURE_PATH = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "catalog_fixture.json"
 
 
 class _ContractStreamAgent(BaseAgent):
@@ -84,7 +84,7 @@ class _StubDjangoOutbox:
 
     def __init__(self) -> None:
         self.tasks = [
-            {"task_id": "t_1", "item_id": 1, "text": "Cloud AI Service", "content_hash": "sha256:1"},
+            {"task_id": "t_1", "item_id": 1, "text": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones", "content_hash": "sha256:1"},
             {"task_id": "t_2", "item_id": 2, "text": "POISON record", "content_hash": "sha256:2"},
         ]
 
@@ -391,19 +391,19 @@ class TestOutboundDjangoAndFixtureContracts:
                     200,
                     json={
                         "status": "success",
-                        "query": "fastapi",
+                        "query": "mouse",
                         "top_k": 3,
                         "count": 1,
                         "engine": "pgvector",
                         "items": [
                             {
                                 "id": 3,
-                                "title": "Advanced FastAPI & Microservices Course",
-                                "slug": "advanced-fastapi-microservices-course",
-                                "price": 49.99,
-                                "stock": 50,
-                                "brand": "Academy Pro",
-                                "category": "Courses",
+                                "title": "Logitech MX Master 3S Wireless Mouse",
+                                "slug": "logitech-mx-master-3s-wireless-mouse",
+                                "price": 99.99,
+                                "stock": 42,
+                                "brand": "Logitech",
+                                "category": "Accessories",
                                 "similarity": 0.94,
                             }
                         ],
@@ -418,12 +418,12 @@ class TestOutboundDjangoAndFixtureContracts:
                         "items": [
                             {
                                 "id": 3,
-                                "title": "Advanced FastAPI & Microservices Course",
-                                "slug": "advanced-fastapi-microservices-course",
-                                "price": 49.99,
-                                "stock": 50,
-                                "brand": "Academy Pro",
-                                "category": "Courses",
+                                "title": "Logitech MX Master 3S Wireless Mouse",
+                                "slug": "logitech-mx-master-3s-wireless-mouse",
+                                "price": 99.99,
+                                "stock": 42,
+                                "brand": "Logitech",
+                                "category": "Accessories",
                             }
                         ],
                         "not_found": [999],
@@ -435,8 +435,8 @@ class TestOutboundDjangoAndFixtureContracts:
                     json={
                         "status": "success",
                         "facet": "both",
-                        "categories": ["Courses"],
-                        "brands": ["Academy Pro"],
+                        "categories": ["Accessories"],
+                        "brands": ["Logitech"],
                     },
                 )
             return httpx.Response(404, json={"detail": "unexpected route"})
@@ -458,19 +458,19 @@ class TestOutboundDjangoAndFixtureContracts:
 
             vector_res = await service.vector_search(
                 query_vector=deterministic_vector(EMBEDDING_DIM),
-                query_text="fastapi",
+                query_text="mouse",
                 top_k=3,
                 min_price=10.0,
                 max_price=100.0,
-                category="Courses",
-                brand="Academy Pro",
+                category="Accessories",
+                brand="Logitech",
                 in_stock_only=True,
             )
             assert vector_res["engine"] == "pgvector"
             assert vector_res["count"] == 1
             assert REQUIRED_FIXTURE_KEYS <= set(vector_res["items"][0].keys())
 
-            verify_res = await service.verify_items(item_ids=[3, 999], slugs=["advanced-fastapi-microservices-course"])
+            verify_res = await service.verify_items(item_ids=[3, 999], slugs=["logitech-mx-master-3s-wireless-mouse"])
             assert verify_res["not_found"] == [999]
             assert REQUIRED_FIXTURE_KEYS <= set(verify_res["items"][0].keys())
 
@@ -497,7 +497,7 @@ class TestOutboundDjangoAndFixtureContracts:
         assert captured[2]["path"] == "/api/v1/internal/catalog/items/verify/"
         assert captured[2]["json"] == {
             "item_ids": [3, 999],
-            "slugs": ["advanced-fastapi-microservices-course"],
+            "slugs": ["logitech-mx-master-3s-wireless-mouse"],
         }
 
         assert captured[3]["path"] == "/api/v1/internal/catalog/facets/"

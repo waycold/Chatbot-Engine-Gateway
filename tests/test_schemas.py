@@ -93,15 +93,36 @@ class TestChatRequestSchema:
         assert "🤖✨" in req.message
         assert "🚀" in req.session_id
 
-    def test_chat_request_large_payload(self) -> None:
-        """Verifies handling of large message payload (boundary test)."""
-        large_text = "Python AI Microservice " * 1000
+    def test_chat_request_agent_id_strips_whitespace_and_rejects_blank(self) -> None:
+        """Verifies agent_id strips outer whitespace and rejects blank strings."""
+        req = ChatRequest(
+            agent_id="  ecommerce  ",
+            session_id="sess_strip",
+            message="Hello",
+        )
+        assert req.agent_id == "ecommerce"
+
+        with pytest.raises(ValidationError) as exc_info:
+            ChatRequest(agent_id="   ", session_id="sess_blank", message="Hello")
+        assert any(e["loc"] == ("agent_id",) for e in exc_info.value.errors())
+
+    def test_chat_request_message_max_length_4000(self) -> None:
+        """Verifies message allows exactly 4000 chars and rejects 4001+ chars."""
+        exact = "a" * 4000
         req = ChatRequest(
             agent_id="analytics",
-            session_id="sess_large_01",
-            message=large_text,
+            session_id="sess_max_ok",
+            message=exact,
         )
-        assert len(req.message) > 20000
+        assert len(req.message) == 4000
+
+        with pytest.raises(ValidationError) as exc_info:
+            ChatRequest(
+                agent_id="analytics",
+                session_id="sess_max_bad",
+                message="a" * 4001,
+            )
+        assert any(e["loc"] == ("message",) for e in exc_info.value.errors())
 
     def test_chat_request_serialization(self) -> None:
         """Verifies model_dump and model_dump_json produce correct dictionaries and JSON strings."""

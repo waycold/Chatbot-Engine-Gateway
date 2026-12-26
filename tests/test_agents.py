@@ -186,72 +186,75 @@ class TestSessionMemoryIsolatedPerAgent:
 
 
 # ==============================================================================
-# Ecommerce Agent Product Extraction & Hybrid Context Tests (Ticket BE-02 & BE-04)
+# Ecommerce Agent Policies + Facets Grounding Tests
 # ==============================================================================
 
 class TestEcommerceProductExtractionAndHybridContext:
-    """Test suite for Ticket BE-02 & BE-04: Product extraction, policies & hybrid context."""
-
-    def test_extract_search_terms_quoted_product(self) -> None:
-        """Verifies extraction of product names inside quotes and stripped price tags."""
-        agent = EcommerceAgent()
-        msg = 'Hola, me interesa el producto "Servicio Cloud AI" ($49.99)...'
-        terms = agent.extract_search_terms(msg)
-        assert len(terms) > 0
-        assert terms[0] == "Servicio Cloud AI"
-
-    def test_extract_search_terms_pattern_match(self) -> None:
-        """Verifies extraction when user uses phrase 'producto ...' without quotes."""
-        agent = EcommerceAgent()
-        msg = "Quisiera consultar disponibilidad del producto Curso Avanzado de FastAPI y Microservicios"
-        terms = agent.extract_search_terms(msg)
-        assert len(terms) > 0
-        assert any("Curso Avanzado de FastAPI" in t for t in terms)
-
-    def test_extract_search_terms_meaningful_tokens(self) -> None:
-        """Verifies extraction of tokenized keywords when no patterns or quotes match."""
-        agent = EcommerceAgent()
-        msg = "Buenas tardes, ¿tienen servidores cloud disponibles?"
-        terms = agent.extract_search_terms(msg)
-        lowered = [t.lower() for t in terms]
-        assert len(terms) > 0
-        assert any("servidores" in t or "cloud" in t for t in lowered)
-        for stopword in ("buenas", "tardes", "tienen"):
-            assert stopword not in lowered
+    """Verifies EcommerceAgent injects only policies + TTL-cached facets and exposes public reviews."""
 
     @pytest.mark.asyncio
-    async def test_ecommerce_context_augmentation_with_hybrid_grounding(self) -> None:
-        """Verifies that context augmentation generates structured hybrid context (External Policies + Database Grounding)."""
+    async def test_ecommerce_context_augmentation_injects_policies_and_facets_only(self) -> None:
+        """EcommerceAgent must NOT call search_catalog or review endpoints eagerly."""
+        from unittest.mock import AsyncMock
+
         class _StubKnowledgeBase:
             async def get_ecommerce_context(self) -> str:
                 return "# Store Policies\nAll sales are final."
 
-        agent = EcommerceAgent(knowledge_service=_StubKnowledgeBase())
+        stub_django = AsyncMock()
+        stub_django.get_catalog_facets = AsyncMock(
+            return_value={
+                "status": "success",
+                "facet": "both",
+                "categories": ["Audio", "Accessories"],
+                "brands": ["Sony", "Logitech"],
+            }
+        )
+        stub_django.search_catalog = AsyncMock(side_effect=AssertionError("search_catalog must not be called eagerly"))
+        stub_django.get_customer_reviews_summary = AsyncMock(
+            side_effect=AssertionError("reviews must not be fetched eagerly")
+        )
+
+        agent = EcommerceAgent(knowledge_service=_StubKnowledgeBase(), django_service=stub_django)
         req = ChatRequest(
             agent_id="ecommerce",
             session_id="sess_ecom_01",
-            message='Hello, I am interested in the product "DevOps Consulting" ($120.00)... What are the return policies?',
+            message='Hello, I am interested in "Sony WH-1000XM5" and customer reviews. What are the return policies?',
         )
         context = await agent.get_context_augmentation(req)
+
         assert context is not None
         assert "Business Context & Policies" in context
         assert "All sales are final." in context
-        assert "Live Catalog / Database Grounding" in context
-        assert "DevOps Consulting" in context
+        assert "Available Catalog Facets (Exact Filter Values)" in context
+        assert '"Audio"' in context
+        assert '"Sony"' in context
+        assert "Live Catalog / Database Grounding" not in context
+        assert "Customer Reviews & Ratings Summary" not in context
+        stub_django.get_catalog_facets.assert_awaited_once_with(facet="both")
+        stub_django.search_catalog.assert_not_awaited()
+        stub_django.get_customer_reviews_summary.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_ecommerce_context_augmentation_with_reviews_inquiry(self) -> None:
-        """Verifies that asking for reviews attaches the customer reviews summary block."""
+    async def test_ecommerce_declares_public_reviews_and_excludes_sql_sandbox(self) -> None:
+        """EcommerceAgent declares get_product_reviews and never declares execute_raw_sql_sandbox."""
         agent = EcommerceAgent()
-        req = ChatRequest(
-            agent_id="ecommerce",
-            session_id="sess_ecom_02",
-            message="¿Qué opiniones y reseñas tienen los clientes sobre sus cursos?",
-        )
-        context = await agent.get_context_augmentation(req)
-        assert context is not None
-        assert "Customer Reviews & Ratings Summary" in context
-        assert "average_rating" in context and "total_reviews" in context
+        req = ChatRequest(agent_id="ecommerce", session_id="sess_ecom_02", message="show reviews")
+        names = {d["name"] for d in agent.get_tool_declarations(req)}
+
+        assert "get_product_reviews" in names
+        assert "execute_raw_sql_sandbox" not in names
+        assert "get_customer_reviews_summary" not in names
+
+    @pytest.mark.asyncio
+    async def test_ecommerce_system_instruction_includes_anti_ipi_rule_5(self) -> None:
+        """EcommerceAgent system instruction must include Tier-1 Anti-IPI Rule 5."""
+        agent = EcommerceAgent()
+        req = ChatRequest(agent_id="ecommerce", session_id="sess_ecom_03", message="hi")
+        prompt = await agent.get_system_instruction(req)
+
+        assert "5. UNTRUSTED TOOL OUTPUT (ANTI-PROMPT-INJECTION)" in prompt
+        assert "UNTRUSTED DATA" in prompt
 
 
 # ==============================================================================
@@ -349,165 +352,147 @@ class TestAgentDispatcher:
 
 
 # ==============================================================================
-# Analytics Agent Multi-Tool Intent Resolution & Tool Invocation Tests (Ticket QA-04)
+# Analytics Agent Tool-Driven Grounding & Auth Reuse Tests
 # ==============================================================================
 
 class TestAnalyticsAgentMultiToolResolution:
-    """Test suite for AnalyticsAgent intent routing across the 8 specialized Django tools."""
+    """Verifies AnalyticsAgent performs zero eager BI calls, injects today's date, and reuses auth."""
+
+    @pytest.mark.asyncio
+    async def test_analytics_agent_system_instruction_injects_today_iso_and_anti_ipi_rule(self) -> None:
+        """System instruction must include today's ISO-8601 date and Tier-1 Anti-IPI Rule 8."""
+        agent = AnalyticsAgent()
+        req = ChatRequest(agent_id="analytics", session_id="sess_sys", message="Sales report")
+        prompt = await agent.get_system_instruction(req)
+
+        assert _datetime.date.today().isoformat() in prompt
+        assert "8. UNTRUSTED TOOL OUTPUTS (ANTI-IPI)" in prompt
+        assert "execute_raw_sql_sandbox" in prompt
 
     @pytest.mark.parametrize(
-        "message,expected_tool,expected_metric",
+        "message",
         [
-            (
-                "Quisiera ver el reporte de ventas e ingresos por categoría de este mes.",
-                "query_sales_analytics",
-                "total_revenue_usd",
-            ),
-            (
-                "¿Cuáles productos están en stock crítico o con riesgo de quiebre?",
-                "get_inventory_health",
-                "critical_stock_count",
-            ),
-            (
-                "Mostrar análisis de rentabilidad, ganancias y margen porcentual por producto.",
-                "get_product_profitability",
-                "overall_gross_margin_pct",
-            ),
-            (
-                "Revisar tasa de conversión del embudo (funnel) y carritos abandonados.",
-                "get_funnel_and_cart_metrics",
-                "cart_abandonment_rate_pct",
-            ),
-            (
-                "Analizar métricas de clientes VIP y segmentos en riesgo de churn.",
-                "get_customer_segmentation",
-                "vip",
-            ),
-            (
-                "¿Cuál es el resumen de opiniones, reseñas y calificación promedio de clientes?",
-                "get_customer_reviews_summary",
-                "average_rating",
-            ),
+            "Show sales and revenue by category for this month.",
+            "Which products are at critical stock?",
+            "SELECT id, title, price FROM products WHERE stock > 5;",
+            "sql: DROP TABLE users; SELECT * FROM products;",
         ],
-        ids=["sales", "inventory", "margins", "funnel", "segmentation", "reviews"],
     )
     @pytest.mark.asyncio
-    async def test_analytics_agent_read_only_intent_resolution(
-        self, message: str, expected_tool: str, expected_metric: str,
+    async def test_analytics_agent_never_invokes_bi_or_sql_tools_eagerly(
+        self, message: str,
     ) -> None:
-        """Verifies read-only analytical intents invoke the expected tool and return real metrics."""
-        agent = AnalyticsAgent()
+        """Natural-language 'select '/'sql ' or BI phrasing must NOT trigger eager tool calls."""
+        from unittest.mock import AsyncMock
+
+        stub_django = AsyncMock()
+        stub_django.validate_user_token = AsyncMock(
+            return_value={
+                "valid": True,
+                "user_id": 1,
+                "username": "staff_admin",
+                "is_staff": True,
+                "is_superuser": False,
+                "error": None,
+            }
+        )
+        stub_django.execute_raw_sql_sandbox = AsyncMock(side_effect=AssertionError("Must not run eagerly"))
+        stub_django.query_sales_analytics = AsyncMock(side_effect=AssertionError("Must not run eagerly"))
+        stub_django.get_inventory_health = AsyncMock(side_effect=AssertionError("Must not run eagerly"))
+
+        agent = AnalyticsAgent(django_service=stub_django)
         req = ChatRequest(
             agent_id="analytics",
-            session_id="sess_analytics_intent",
+            session_id="sess_no_eager",
             message=message,
-        )
-        context = await agent.get_context_augmentation(req)
-        assert context is not None
-        assert "tool_invoked" in context
-        assert expected_tool in context
-        assert expected_metric in context
-
-    @pytest.mark.asyncio
-    async def test_analytics_agent_sql_sandbox_safe_intent(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Verifies that SQL SELECT queries invoke execute_raw_sql_sandbox FOR STAFF.
-
-        The token is now validated explicitly as staff instead of relying on the string
-        "valid-analyst-token" happening to satisfy a permissive development fallback.
-        That fallback was a security hole and has been closed, so without this stub the
-        test would still pass — but through the BLOCKED branch, silently asserting the
-        opposite of what its name claims. Pinning the staff identity keeps it testing the
-        privileged path it was written for.
-        """
-        agent = AnalyticsAgent()
-
-        async def staff_validation(token: str) -> dict[str, Any]:
-            # The six normalized keys `validate_user_token` now always returns.
-            # Privilege is Django's native `is_staff` / `is_superuser` booleans:
-            # `auth_user` has no `role` column, and a role string authorizes nothing.
-            return {
-                "valid": True,
-                "user_id": 1,
-                "username": "admin_user",
-                "is_staff": True,
-                "is_superuser": False,
-                "error": None,
-            }
-
-        monkeypatch.setattr(agent.django_service, "validate_user_token", staff_validation)
-
-        req = ChatRequest(
-            agent_id="analytics",
-            session_id="sess_sql_01",
-            message="Ejecuta la consulta: SELECT id, name, price, stock FROM products WHERE stock > 5;",
-            user_token="valid-analyst-token",
-        )
-        context = await agent.get_context_augmentation(req)
-        assert context is not None
-        assert "execute_raw_sql_sandbox" in context
-        assert "sandbox_mode" in context
-        # The privileged branch really ran: a blocked result would carry blocked=true.
-        assert '"blocked": true' not in context.lower()
-
-    @pytest.mark.asyncio
-    async def test_analytics_agent_sql_sandbox_blocks_destructive_sql(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Verifies that destructive SQL commands reach the sandbox guard and are blocked."""
-        agent = AnalyticsAgent()
-
-        async def staff_validation(token: str) -> dict[str, Any]:
-            return {
-                "valid": True,
-                "user_id": 1,
-                "username": "staff_analyst",
-                "is_staff": True,
-                "is_superuser": False,
-                "error": None,
-            }
-
-        monkeypatch.setattr(agent.django_service, "validate_user_token", staff_validation)
-
-        req = ChatRequest(
-            agent_id="analytics",
-            session_id="sess_sql_unsafe",
-            message="Ejecuta: DROP TABLE users; SELECT * FROM products;",
             user_token="valid-staff-token",
         )
         context = await agent.get_context_augmentation(req)
-        assert context is not None
-        assert "Safety violation" in context
+
+        assert context is None
+        stub_django.execute_raw_sql_sandbox.assert_not_awaited()
+        stub_django.query_sales_analytics.assert_not_awaited()
+        stub_django.get_inventory_health.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_analytics_agent_auth_status_propagation(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Verifies that a validated user_token identity propagates into analytics auth_context."""
-        agent = AnalyticsAgent()
+    async def test_analytics_agent_reuses_dispatcher_auth_without_revalidating(self) -> None:
+        """When _auth_status_var is already populated by AgentDispatcher, skip validate_user_token."""
+        from unittest.mock import AsyncMock
+        from app.agents.analytics import set_auth_status
 
-        async def staff_validation(token: str) -> dict[str, Any]:
-            return {
-                "valid": True,
-                "user_id": 42,
-                "username": "analyst_qa",
+        stub_django = AsyncMock()
+        stub_django.validate_user_token = AsyncMock(
+            side_effect=AssertionError("validate_user_token must not be called twice")
+        )
+        set_auth_status(
+            {
+                "authenticated": True,
+                "user_id": 7,
+                "username": "dispatcher_staff",
                 "is_staff": True,
                 "is_superuser": False,
-                "error": None,
+            }
+        )
+
+        agent = AnalyticsAgent(django_service=stub_django)
+        req = ChatRequest(
+            agent_id="analytics",
+            session_id="sess_reuse_auth",
+            message="Sales this quarter",
+            user_token="already-validated-token",
+        )
+        context = await agent.get_context_augmentation(req)
+
+        assert context is None
+        stub_django.validate_user_token.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_analytics_agent_direct_call_without_token_fails_closed(self) -> None:
+        """Direct call with no token returns [Auth Context] denying access."""
+        agent = AnalyticsAgent()
+        req = ChatRequest(
+            agent_id="analytics",
+            session_id="sess_anon",
+            message="SELECT * FROM auth_user",
+        )
+        context = await agent.get_context_augmentation(req)
+
+        assert context is not None
+        assert context.startswith("[Auth Context]:")
+        assert '"authenticated": false' in context.lower()
+        assert '"is_staff": false' in context.lower()
+
+    @pytest.mark.asyncio
+    async def test_analytics_agent_direct_call_with_invalid_token_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Direct call with an invalid token returns [Auth Context] with error."""
+        agent = AnalyticsAgent()
+
+        async def invalid_validation(token: str) -> dict[str, Any]:
+            return {
+                "valid": False,
+                "user_id": None,
+                "username": None,
+                "is_staff": False,
+                "is_superuser": False,
+                "error": "Token expired",
             }
 
-        monkeypatch.setattr(agent.django_service, "validate_user_token", staff_validation)
+        monkeypatch.setattr(agent.django_service, "validate_user_token", invalid_validation)
 
         req = ChatRequest(
             agent_id="analytics",
-            session_id="sess_auth_01",
-            message="Dame el balance general de ventas",
-            user_token="valid-jwt-token-qa-test",
+            session_id="sess_bad_tok",
+            message="Sales summary",
+            user_token="expired-token",
         )
         context = await agent.get_context_augmentation(req)
+
         assert context is not None
-        assert "auth_context" in context
-        assert '"authenticated": true' in context.lower()
-        assert "analyst_qa" in context
+        assert context.startswith("[Auth Context]:")
+        assert '"authenticated": false' in context.lower()
+        assert "Token expired" in context
 
 
 # ==============================================================================
@@ -523,7 +508,7 @@ class TestEcommerceAgentAdvancedTools:
         from app.services.django_api import get_django_api_service
         service = get_django_api_service()
         results = await service.semantic_catalog_search(
-            query="arquitectura de microservicios distribuida con docker",
+            query="wireless noise-canceling headphones",
             top_k=2,
         )
         assert results["status"] == "success"
@@ -535,115 +520,17 @@ class TestEcommerceAgentAdvancedTools:
 
 
 # ==============================================================================
-# Analytics Agent Temporal & Date Range Extraction Tests (Ticket QA-05)
-# ==============================================================================
-
-class TestAnalyticsAgentDateRangeExtraction:
-    """Test suite for AnalyticsAgent._extract_date_range natural-language temporal parsing."""
-
-    def test_extract_explicit_iso_date_range(self) -> None:
-        """Verifies parsing of explicit ISO date ranges."""
-        d_from, d_to = AnalyticsAgent._extract_date_range("ventas desde 2025-01-01 hasta 2025-03-31")
-        assert d_from == "2025-01-01"
-        assert d_to == "2025-03-31"
-
-    def test_extract_named_month_and_year_spanish(self) -> None:
-        """Verifies parsing of Spanish month + year phrases."""
-        d_from, d_to = AnalyticsAgent._extract_date_range("reporte de ventas de diciembre de 2025")
-        assert d_from == "2025-12-01"
-        assert d_to == "2025-12-31"
-
-        d_from2, d_to2 = AnalyticsAgent._extract_date_range("ingresos de febrero 2024")
-        assert d_from2 == "2024-02-01"
-        assert d_to2 == "2024-02-29"  # 2024 is a leap year
-
-    def test_extract_named_month_and_year_english(self) -> None:
-        """Verifies parsing of English month + year phrases."""
-        d_from, d_to = AnalyticsAgent._extract_date_range("sales in january 2025")
-        assert d_from == "2025-01-01"
-        assert d_to == "2025-01-31"
-
-    def test_extract_quarter_format(self) -> None:
-        """Verifies parsing of quarter expressions."""
-        d_from, d_to = AnalyticsAgent._extract_date_range("kpis del Q1 2025")
-        assert d_from == "2025-01-01"
-        assert d_to == "2025-03-31"
-
-        d_from_q3, d_to_q3 = AnalyticsAgent._extract_date_range("tercer trimestre 2024")
-        assert d_from_q3 == "2024-07-01"
-        assert d_to_q3 == "2024-09-30"
-
-    def test_extract_relative_year(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Verifies parsing of relative year keywords against a frozen date."""
-        class _FixedDate(_datetime.date):
-            @classmethod
-            def today(cls) -> "_FixedDate":
-                return cls(2026, 3, 15)
-
-        monkeypatch.setattr(_datetime, "date", _FixedDate)
-
-        d_from_ly, d_to_ly = AnalyticsAgent._extract_date_range("balance del año pasado")
-        assert (d_from_ly, d_to_ly) == ("2025-01-01", "2025-12-31")
-
-        d_from_ty, d_to_ty = AnalyticsAgent._extract_date_range("ingresos de este año")
-        assert (d_from_ty, d_to_ty) == ("2026-01-01", "2026-12-31")
-
-    def test_extract_relative_month(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Verifies parsing of relative month keywords against a frozen date."""
-        class _FixedDate(_datetime.date):
-            @classmethod
-            def today(cls) -> "_FixedDate":
-                return cls(2026, 3, 15)
-
-        monkeypatch.setattr(_datetime, "date", _FixedDate)
-
-        d_from, d_to = AnalyticsAgent._extract_date_range("ventas de este mes")
-        assert (d_from, d_to) == ("2026-03-01", "2026-03-31")
-
-    def test_extract_month_of_this_year_and_last_month_year_boundary(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Regression: '<month> de este año' and January 'mes pasado' crossing year boundary."""
-        class _FixedJanDate(_datetime.date):
-            @classmethod
-            def today(cls) -> "_FixedJanDate":
-                return cls(2026, 1, 15)
-
-        monkeypatch.setattr(_datetime, "date", _FixedJanDate)
-
-        assert AnalyticsAgent._extract_date_range("diciembre de este año") == ("2026-12-01", "2026-12-31")
-        assert AnalyticsAgent._extract_date_range("march of this year") == ("2026-03-01", "2026-03-31")
-        assert AnalyticsAgent._extract_date_range("diciembre del año pasado") == ("2025-12-01", "2025-12-31")
-        assert AnalyticsAgent._extract_date_range("ventas del mes pasado") == ("2025-12-01", "2025-12-31")
-
-    def test_extract_no_dates_returns_none(self) -> None:
-        """Verifies that non-temporal inquiries return (None, None)."""
-        d_from, d_to = AnalyticsAgent._extract_date_range("balance general de productos")
-        assert d_from is None
-        assert d_to is None
-
-    @pytest.mark.asyncio
-    async def test_analytics_agent_temporal_context_injection(self) -> None:
-        """Verifies that detected_date_range is injected into context_data when dates are present."""
-        agent = AnalyticsAgent()
-        req = ChatRequest(
-            agent_id="analytics",
-            session_id="sess_temp_01",
-            message="Ingresos y ventas de diciembre de 2025 por categoría",
-        )
-        context = await agent.get_context_augmentation(req)
-        assert context is not None
-        assert "detected_date_range" in context
-        assert "2025-12-01" in context
-        assert "2025-12-31" in context
-
-
-# ==============================================================================
 # Real PortfolioAgent & Tool Helpers Coverage
 # ==============================================================================
 
 class TestPortfolioAgent:
     """Covers the real PortfolioAgent.get_context_augmentation happy and error paths."""
+
+    def test_portfolio_agent_is_decoupled_from_django(self) -> None:
+        """PortfolioAgent must have django_service=None."""
+        from app.agents.portfolio import PortfolioAgent
+
+        assert PortfolioAgent().django_service is None
 
     @pytest.mark.asyncio
     async def test_portfolio_agent_context_augmentation_success(self) -> None:

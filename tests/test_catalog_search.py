@@ -84,7 +84,7 @@ class TestSemanticCatalogSearchHappyPath:
         degraded would put that warning in front of every shopper.
         """
         result = await semantic_catalog_search_with_fallback(
-            query="curso",
+            query="headphones",
             embedding_service=mock_embedding_service,
             django_service=HealthyDjangoService(),
         )
@@ -135,10 +135,10 @@ class TestSemanticCatalogSearchFilters:
         [
             {"min_price": 50.0},
             {"max_price": 60.0},
-            {"category": "Cursos"},
-            {"brand": "GenAI Labs"},
+            {"category": "Audio"},
+            {"brand": "Logitech"},
             {"in_stock_only": False},
-            {"min_price": 10.0, "max_price": 99.0, "category": "Cursos", "brand": "Academy Pro"},
+            {"min_price": 10.0, "max_price": 99.0, "category": "Accessories", "brand": "Logitech"},
         ],
     )
     @pytest.mark.asyncio
@@ -153,7 +153,7 @@ class TestSemanticCatalogSearchFilters:
         django = HealthyDjangoService()
 
         await semantic_catalog_search_with_fallback(
-            query="curso", embedding_service=mock_embedding_service, django_service=django, **filters,
+            query="headphones", embedding_service=mock_embedding_service, django_service=django, **filters,
         )
 
         forwarded = django.vector_calls[-1]
@@ -166,14 +166,14 @@ class TestSemanticCatalogSearchFilters:
     ) -> None:
         """Protects against a vacuous forwarding test: the filter must change the result."""
         result = await semantic_catalog_search_with_fallback(
-            query="curso",
-            max_price=60.0,
+            query="mouse",
+            max_price=120.0,
             embedding_service=mock_embedding_service,
             django_service=HealthyDjangoService(),
         )
 
         assert result["items"], "the filtered search should still match something"
-        assert all(item["price"] <= 60.0 for item in result["items"])
+        assert all(item["price"] <= 120.0 for item in result["items"])
 
     @pytest.mark.asyncio
     async def test_top_k_is_forwarded(self, mock_embedding_service: StubEmbeddingService) -> None:
@@ -181,7 +181,7 @@ class TestSemanticCatalogSearchFilters:
         django = HealthyDjangoService()
 
         await semantic_catalog_search_with_fallback(
-            query="curso", top_k=3, embedding_service=mock_embedding_service, django_service=django,
+            query="headphones", top_k=3, embedding_service=mock_embedding_service, django_service=django,
         )
 
         assert django.vector_calls[-1]["top_k"] == 3
@@ -221,7 +221,7 @@ class TestSemanticCatalogSearchDegradation:
     ) -> None:
         """Protects against a raised pgvector error escaping into the chat turn."""
         result = await semantic_catalog_search_with_fallback(
-            query="curso fastapi",
+            query="wireless mouse",
             embedding_service=mock_embedding_service,
             django_service=failing_django_service,
         )
@@ -243,7 +243,7 @@ class TestSemanticCatalogSearchDegradation:
         django = SilentErrorDjangoService()
 
         result = await semantic_catalog_search_with_fallback(
-            query="curso fastapi", embedding_service=mock_embedding_service, django_service=django,
+            query="wireless mouse", embedding_service=mock_embedding_service, django_service=django,
         )
 
         assert result["status"] == "degraded", "a non-success status must degrade, not pass through"
@@ -257,7 +257,7 @@ class TestSemanticCatalogSearchDegradation:
     ) -> None:
         """Protects against an HTML error page from a proxy being treated as results."""
         result = await semantic_catalog_search_with_fallback(
-            query="curso", embedding_service=mock_embedding_service, django_service=GarbageDjangoService(),
+            query="headphones", embedding_service=mock_embedding_service, django_service=GarbageDjangoService(),
         )
 
         assert result["status"] == "degraded"
@@ -275,7 +275,7 @@ class TestSemanticCatalogSearchDegradation:
         django = TotallyDownDjangoService()
 
         result = await semantic_catalog_search_with_fallback(
-            query="curso fastapi", embedding_service=mock_embedding_service, django_service=django,
+            query="wireless mouse", embedding_service=mock_embedding_service, django_service=django,
         )
 
         assert result["status"] == "error"
@@ -288,7 +288,7 @@ class TestSemanticCatalogSearchDegradation:
     ) -> None:
         """Protects the compound failure mode: embeddings AND keyword search both down."""
         result = await semantic_catalog_search_with_fallback(
-            query="curso",
+            query="headphones",
             embedding_service=failing_embedding_service,
             django_service=TotallyDownDjangoService(),
         )
@@ -393,7 +393,7 @@ class TestFindSimilarProductsFallback:
         )
 
         assert failing_django_service.verify_calls, "the reference item name must be resolved"
-        assert failing_django_service.lexical_calls[-1]["query"] == "Curso FastAPI"
+        assert failing_django_service.lexical_calls[-1]["query"] == "Logitech MX Master 3S Wireless Mouse"
 
     @pytest.mark.asyncio
     async def test_total_failure_returns_error_without_raising(self) -> None:
@@ -441,7 +441,7 @@ OUT_OF_STOCK_IDS = {9, 12}
 
 
 def _fixture_document() -> dict[str, Any]:
-    """Reads data/catalog_fixture.json straight from disk, bypassing every cache."""
+    """Reads tests/fixtures/catalog_fixture.json straight from disk, bypassing every cache."""
     resolved = _resolve_fixture_path(CATALOG_FIXTURE_PATH)
     assert resolved.is_file(), f"catalog fixture not found at {resolved}"
     with resolved.open("r", encoding="utf-8") as handle:
@@ -495,7 +495,7 @@ class TestCanonicalCatalogItemContract:
     @pytest.mark.asyncio
     async def test_search_catalog_items_are_canonical(self, offline_service: DjangoAPIService) -> None:
         """`search_catalog` is the oldest method and the likeliest to drift."""
-        assert_canonical_items(await offline_service.search_catalog(query="curso", limit=5), "search_catalog")
+        assert_canonical_items(await offline_service.search_catalog(query="sony", limit=5), "search_catalog")
 
     @pytest.mark.asyncio
     async def test_search_catalog_without_a_query_is_canonical(
@@ -509,7 +509,7 @@ class TestCanonicalCatalogItemContract:
         self, offline_service: DjangoAPIService
     ) -> None:
         """Plus the score field, which rides alongside and never replaces a canonical key."""
-        response = await offline_service.semantic_catalog_search(query="curso de fastapi", top_k=5)
+        response = await offline_service.semantic_catalog_search(query="wireless mouse", top_k=5)
 
         assert_canonical_items(response["items"], "semantic_catalog_search")
         for item in response["items"]:
@@ -519,7 +519,7 @@ class TestCanonicalCatalogItemContract:
     async def test_vector_search_items_are_canonical(self, offline_service: DjangoAPIService) -> None:
         """The pgvector path."""
         response = await offline_service.vector_search(
-            query_vector=[0.1] * 768, query_text="curso", top_k=5
+            query_vector=[0.1] * 768, query_text="wireless", top_k=5
         )
 
         assert_canonical_items(response["items"], "vector_search")
@@ -550,7 +550,7 @@ class TestCanonicalCatalogItemContract:
         self, offline_service: DjangoAPIService
     ) -> None:
         """The keyword engine the whole Fase 5 fallback layer degrades onto."""
-        response = await offline_service.legacy_lexical_search(query="curso", top_k=5)
+        response = await offline_service.legacy_lexical_search(query="wireless", top_k=5)
 
         assert_canonical_items(response["items"], "legacy_lexical_search")
 
@@ -569,14 +569,14 @@ class TestCanonicalCatalogItemContract:
         by_method: dict[str, dict[str, Any]] = {}
         verified = await offline_service.verify_items(item_ids=[3])
         by_method["verify_items"] = verified["items"][0]
-        for item in await offline_service.search_catalog(query="FastAPI", limit=18):
+        for item in await offline_service.search_catalog(query="Logitech", limit=18):
             if item["id"] == 3:
                 by_method["search_catalog"] = item
-        semantic = await offline_service.semantic_catalog_search(query="FastAPI", top_k=18)
+        semantic = await offline_service.semantic_catalog_search(query="Logitech", top_k=18)
         for item in semantic["items"]:
             if item["id"] == 3:
                 by_method["semantic_catalog_search"] = item
-        vector = await offline_service.vector_search(query_vector=[0.1] * 768, query_text="FastAPI", top_k=18)
+        vector = await offline_service.vector_search(query_vector=[0.1] * 768, query_text="Logitech", top_k=18)
         for item in vector["items"]:
             if item["id"] == 3:
                 by_method["vector_search"] = item
@@ -602,7 +602,7 @@ class TestCanonicalCatalogItemContract:
         render every product card blank in production; this test makes that removal a
         red build with an explanation attached instead of a support ticket.
         """
-        items = await offline_service.search_catalog(query="curso", limit=5)
+        items = await offline_service.search_catalog(query="sony", limit=5)
 
         for item in items:
             assert "name" in item, (
@@ -623,9 +623,9 @@ class TestCanonicalCatalogItemContract:
 
     def test_a_payload_without_a_slug_derives_one_rather_than_emitting_none(self) -> None:
         """A legacy payload must never produce `slug: None` -- /product/None/ is a 404."""
-        shaped = _shape_catalog_item({"id": 99, "title": "DevOps Consulting", "price": 1, "stock": 1})
+        shaped = _shape_catalog_item({"id": 99, "title": "Sony Sample Headset", "price": 1, "stock": 1})
 
-        assert shaped["slug"] == "devops-consulting"
+        assert shaped["slug"] == "sony-sample-headset"
 
 
 class TestFixtureSlugInvariant:
@@ -686,10 +686,10 @@ class TestFixtureSlugInvariant:
         self, offline_service: DjangoAPIService
     ) -> None:
         """`verify_items` must not rewrite an unknown slug into a neighbouring product."""
-        response = await offline_service.verify_items(slugs=["curso-de-fastapi-que-no-existe"])
+        response = await offline_service.verify_items(slugs=["product-that-does-not-exist"])
 
         assert response["items"] == []
-        assert response["not_found"] == ["curso-de-fastapi-que-no-existe"]
+        assert response["not_found"] == ["product-that-does-not-exist"]
 
     @pytest.mark.asyncio
     async def test_real_fixture_slugs_resolve(self, offline_service: DjangoAPIService) -> None:
@@ -771,21 +771,21 @@ class TestCatalogFilters:
     async def test_brand_filters(self, offline_service: DjangoAPIService) -> None:
         """A brand filter must return that brand and nothing else."""
         response = await offline_service.vector_search(
-            query_vector=[0.1] * 768, top_k=50, brand="Academy Pro", in_stock_only=False
+            query_vector=[0.1] * 768, top_k=50, brand="Logitech", in_stock_only=False
         )
 
         assert response["items"]
-        assert {item["brand"] for item in response["items"]} == {"Academy Pro"}
+        assert {item["brand"] for item in response["items"]} == {"Logitech"}
 
     @pytest.mark.asyncio
     async def test_category_filters(self, offline_service: DjangoAPIService) -> None:
         """Same for category."""
         response = await offline_service.vector_search(
-            query_vector=[0.1] * 768, top_k=50, category="Courses", in_stock_only=False
+            query_vector=[0.1] * 768, top_k=50, category="Audio", in_stock_only=False
         )
 
         assert response["items"]
-        assert {item["category"] for item in response["items"]} == {"Courses"}
+        assert {item["category"] for item in response["items"]} == {"Audio"}
 
     @pytest.mark.asyncio
     async def test_a_filter_matching_nothing_returns_empty_not_everything(
@@ -803,14 +803,14 @@ class TestCatalogFilters:
         """Combined filters must AND, never OR."""
         response = await offline_service.vector_search(
             query_vector=[0.1] * 768, top_k=50,
-            category="Courses", brand="Academy Pro", max_price=100.0, in_stock_only=True,
+            category="Accessories", brand="Logitech", max_price=120.0, in_stock_only=True,
         )
 
         assert response["items"]
         for item in response["items"]:
-            assert item["category"] == "Courses"
-            assert item["brand"] == "Academy Pro"
-            assert item["price"] <= 100.0
+            assert item["category"] == "Accessories"
+            assert item["brand"] == "Logitech"
+            assert item["price"] <= 120.0
             assert item["in_stock"] is True
             assert item["id"] not in OUT_OF_STOCK_IDS
 
@@ -923,9 +923,9 @@ class TestFixtureLoaderDegradation:
         ("", "empty file"),
         ('{"version": 1}', "no items key"),
         ('{"version": 1, "items": []}', "empty items list"),
-        ('{"version": 1, "items": "curso"}', "items is a string"),
+        ('{"version": 1, "items": "invalid"}', "items is a string"),
         ('{"version": 1, "items": [1, 2, 3]}', "items holds no objects"),
-        ('["curso"]', "document is a list"),
+        ('["invalid"]', "document is a list"),
         ('null', "document is null"),
     ])
     def test_a_malformed_file_degrades_to_the_builtin_catalog(

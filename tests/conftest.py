@@ -137,7 +137,7 @@ from app.schemas.payload import ChatRequest, ChatResponse, HealthResponse
 from app.services import catalog_search as _catalog_search_module
 from app.services import django_api as _django_api_module
 from app.services import memory as _memory_module
-from app.services.django_api import DjangoAPIService
+from app.services.django_api import DjangoAPIService, clear_facets_cache
 from app.services.embeddings import EmbeddingServiceError
 from app.services.llm_client import LLMClientService
 from app.services.memory import RedisMemoryService
@@ -194,7 +194,9 @@ def isolate_django_http_client(monkeypatch: pytest.MonkeyPatch) -> Generator[Non
 
     monkeypatch.setattr(DjangoAPIService, "_ensure_client", _offline_ensure_client)
     _django_api_module._django_service = None
+    clear_facets_cache()
     yield
+    clear_facets_cache()
     _django_api_module._django_service = None
 
 
@@ -477,19 +479,23 @@ def mock_django_http_client() -> AsyncMock:
         # Canonical item contract: `title` is the real field (Django's column name);
         # `name` is only ever emitted BY the gateway as a deprecated mirror, so the
         # payloads Django hands us are keyed on `title` and carry all 7 canonical
-        # fields. Slugs are taken verbatim from data/catalog_fixture.json -- a guessed
+        # fields. Slugs are taken verbatim from tests/fixtures/catalog_fixture.json -- a guessed
         # slug renders /product/<slug>/ as a 404 for the customer.
         "items": [
-            {"id": 1, "title": "Cloud AI Service", "slug": "cloud-ai-service",
-             "price": 49.99, "stock": 10, "brand": "Cloud Ops Studio", "category": "Services"},
-            {"id": 2, "title": "DevOps Consulting", "slug": "devops-consulting",
-             "price": 120.00, "stock": 5, "brand": "Cloud Ops Studio", "category": "Services"},
+            {"id": 1, "title": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones",
+             "slug": "sony-wh-1000xm5-wireless-noise-canceling-headphones",
+             "price": 348.0, "stock": 24, "brand": "Sony", "category": "Audio"},
+            {"id": 2, "title": "Apple AirPods Pro 2 USB-C",
+             "slug": "apple-airpods-pro-2-usb-c",
+             "price": 229.0, "stock": 18, "brand": "Apple", "category": "Audio"},
         ],
         "results": [
-            {"id": 1, "title": "Cloud AI Service", "slug": "cloud-ai-service",
-             "price": 49.99, "stock": 10, "brand": "Cloud Ops Studio", "category": "Services"},
-            {"id": 2, "title": "DevOps Consulting", "slug": "devops-consulting",
-             "price": 120.00, "stock": 5, "brand": "Cloud Ops Studio", "category": "Services"},
+            {"id": 1, "title": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones",
+             "slug": "sony-wh-1000xm5-wireless-noise-canceling-headphones",
+             "price": 348.0, "stock": 24, "brand": "Sony", "category": "Audio"},
+            {"id": 2, "title": "Apple AirPods Pro 2 USB-C",
+             "slug": "apple-airpods-pro-2-usb-c",
+             "price": 229.0, "stock": 18, "brand": "Apple", "category": "Audio"},
         ],
     }
 
@@ -508,16 +514,16 @@ def mock_django_http_client() -> AsyncMock:
     # --------------------------------------------------------------------------
     _rag_items = [
         {
-            "id": 3, "slug": "curso-avanzado-de-fastapi-microservicios",
-            "title": "Curso Avanzado de FastAPI & Microservicios", "category": "Cursos",
-            "brand": "Academy Pro", "price": 49.99, "currency": "USD", "stock": 50,
-            "in_stock": True, "description": "FastAPI, Pydantic v2 y Docker.",
+            "id": 3, "slug": "logitech-mx-master-3s-wireless-mouse",
+            "title": "Logitech MX Master 3S Wireless Mouse", "category": "Accessories",
+            "brand": "Logitech", "price": 99.99, "currency": "USD", "stock": 42,
+            "in_stock": True, "description": "Ergonomic wireless mouse with 8000 DPI sensor.",
         },
         {
-            "id": 4, "slug": "modulo-de-integracion-llm-agentes-autonomos",
-            "title": "Módulo de Integración LLM & Agentes Autónomos", "category": "Software",
-            "brand": "GenAI Labs", "price": 89.00, "currency": "USD", "stock": 25,
-            "in_stock": True, "description": "Orquesta agentes multi-rol.",
+            "id": 4, "slug": "samsung-990-pro-2tb-nvme-ssd",
+            "title": "Samsung 990 Pro 2TB NVMe SSD", "category": "Computers",
+            "brand": "Samsung", "price": 169.99, "currency": "USD", "stock": 15,
+            "in_stock": True, "description": "High-speed PCIe 4.0 M.2 NVMe solid-state drive.",
         },
     ]
 
@@ -525,7 +531,7 @@ def mock_django_http_client() -> AsyncMock:
     mock_vector_search_resp.status_code = 200
     mock_vector_search_resp.json.return_value = {
         "status": "success",
-        "query": "curso de microservicios",
+        "query": "wireless mouse",
         "top_k": 8,
         "count": len(_rag_items),
         "items": [{**item, "similarity": 0.93 - index * 0.05} for index, item in enumerate(_rag_items)],
@@ -550,12 +556,12 @@ def mock_django_http_client() -> AsyncMock:
         "tasks": [
             {
                 "task_id": "emb_task_003", "item_id": 3,
-                "text": "Curso Avanzado de FastAPI. Categoría: Cursos. FastAPI, Pydantic v2 y Docker.",
+                "text": "Logitech MX Master 3S Wireless Mouse. Category: Accessories. 8000 DPI sensor.",
                 "content_hash": "sha256:aaa",
             },
             {
                 "task_id": "emb_task_004", "item_id": 4,
-                "text": "Módulo de Integración LLM. Categoría: Software. Orquesta agentes multi-rol.",
+                "text": "Samsung 990 Pro 2TB NVMe SSD. Category: Computers. PCIe 4.0 NVMe drive.",
                 "content_hash": "sha256:bbb",
             },
         ],
@@ -595,8 +601,8 @@ def mock_django_http_client() -> AsyncMock:
     mock_facets_resp.json.return_value = {
         "status": "success",
         "facet": "both",
-        "categories": ["Cursos", "Servicios", "Software", "Templates"],
-        "brands": ["Academy Pro", "Cloud Ops Studio", "DevKit", "GenAI Labs"],
+        "categories": ["Accessories", "Audio", "Computers", "Electronics", "Gaming", "Home & Kitchen"],
+        "brands": ["Anker", "Apple", "Bose", "Keychron", "Logitech", "Nintendo", "Samsung", "Sony"],
     }
 
     async def mock_get(url: str, *args: Any, **kwargs: Any) -> httpx.Response:
@@ -729,12 +735,14 @@ class FailingVectorDjangoService:
         """Serves a healthy keyword-search response honouring the requested filters."""
         self.lexical_calls.append(kwargs)
         items = [
-            {"id": 3, "slug": "curso-fastapi", "title": "Curso FastAPI", "name": "Curso FastAPI",
-             "category": "Cursos", "brand": "Academy Pro", "price": 49.99, "currency": "USD",
-             "stock": 50, "in_stock": True, "match_score": 0.91},
-            {"id": 4, "slug": "modulo-llm", "title": "Módulo LLM", "name": "Módulo LLM",
-             "category": "Software", "brand": "GenAI Labs", "price": 89.00, "currency": "USD",
-             "stock": 25, "in_stock": True, "match_score": 0.84},
+            {"id": 3, "slug": "logitech-mx-master-3s-wireless-mouse",
+             "title": "Logitech MX Master 3S Wireless Mouse", "name": "Logitech MX Master 3S Wireless Mouse",
+             "category": "Accessories", "brand": "Logitech", "price": 99.99, "currency": "USD",
+             "stock": 42, "in_stock": True, "match_score": 0.91},
+            {"id": 4, "slug": "samsung-990-pro-2tb-nvme-ssd",
+             "title": "Samsung 990 Pro 2TB NVMe SSD", "name": "Samsung 990 Pro 2TB NVMe SSD",
+             "category": "Computers", "brand": "Samsung", "price": 169.99, "currency": "USD",
+             "stock": 15, "in_stock": True, "match_score": 0.84},
         ]
         min_price = kwargs.get("min_price")
         max_price = kwargs.get("max_price")
@@ -757,7 +765,7 @@ class FailingVectorDjangoService:
         self.verify_calls.append(kwargs)
         return {
             "status": "success",
-            "items": [{"id": 3, "title": "Curso FastAPI", "name": "Curso FastAPI"}],
+            "items": [{"id": 3, "title": "Logitech MX Master 3S Wireless Mouse", "name": "Logitech MX Master 3S Wireless Mouse"}],
             "not_found": [],
         }
 
@@ -773,10 +781,10 @@ class HealthyDjangoService:
         """Serves a healthy pgvector response, honouring price filters."""
         self.vector_calls.append(kwargs)
         items = [
-            {"id": 3, "name": "Curso FastAPI", "category": "Cursos", "brand": "Academy Pro",
-             "price": 49.99, "stock": 50, "in_stock": True, "similarity": 0.93},
-            {"id": 4, "name": "Módulo LLM", "category": "Software", "brand": "GenAI Labs",
-             "price": 89.00, "stock": 25, "in_stock": True, "similarity": 0.88},
+            {"id": 3, "name": "Logitech MX Master 3S Wireless Mouse", "category": "Accessories", "brand": "Logitech",
+             "price": 99.99, "stock": 42, "in_stock": True, "similarity": 0.93},
+            {"id": 4, "name": "Samsung 990 Pro 2TB NVMe SSD", "category": "Computers", "brand": "Samsung",
+             "price": 169.99, "stock": 15, "in_stock": True, "similarity": 0.88},
         ]
         if kwargs.get("min_price") is not None:
             items = [item for item in items if item["price"] >= kwargs["min_price"]]
@@ -814,7 +822,7 @@ class HealthyDjangoService:
 
     async def verify_items(self, **kwargs: Any) -> dict[str, Any]:
         """Resolves reference item names."""
-        return {"status": "success", "items": [{"id": 3, "name": "Curso FastAPI"}], "not_found": []}
+        return {"status": "success", "items": [{"id": 3, "name": "Logitech MX Master 3S Wireless Mouse"}], "not_found": []}
 
 
 class TotallyDownDjangoService(FailingVectorDjangoService):

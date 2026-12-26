@@ -19,16 +19,16 @@ class TestLoadSamples:
         path.write_text(
             json.dumps({
                 "items": [
-                    {"title": "Curso FastAPI", "category": "Cursos", "description": "APIs async"},
-                    {"title": "Libro Python", "category": "Libros", "description": "Guía práctica"},
+                    {"title": "Sony WH-1000XM5 Headphones", "category": "Audio", "description": "Wireless ANC"},
+                    {"title": "Logitech MX Master 3S", "category": "Accessories", "description": "Wireless mouse"},
                 ]
             }),
             encoding="utf-8",
         )
         samples = cal.load_samples(str(path), limit=1)
         assert len(samples) == 1
-        assert "Curso FastAPI" in samples[0]
-        assert "Category: Cursos" in samples[0]
+        assert "Sony WH-1000XM5 Headphones" in samples[0]
+        assert "Category: Audio" in samples[0]
 
     def test_loads_jsonl_and_plain_text(self, tmp_path: Path) -> None:
         jsonl = tmp_path / "items.jsonl"
