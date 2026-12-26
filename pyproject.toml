@@ -1,0 +1,39 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["app", "scripts", "tests"]
+exclude = ["venv", ".git", ".pytest_cache", ".claude"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "FAST"]
+ignore = ["E501", "B008", "UP007", "UP035"]
+
+[tool.ruff.lint.per-file-ignores]
+# CRITICAL: tests/conftest.py MUST pin os.environ[...] BEFORE any app.* imports
+"tests/conftest.py" = ["E402", "I001"]
+"tests/*" = ["B011", "FAST"]
+"scripts/*" = ["E402"]
+
+[tool.mypy]
+python_version = "3.11"
+plugins = ["pydantic.mypy"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+ignore_missing_imports = true
+check_untyped_defs = false
+
+[[tool.mypy.overrides]]
+module = ["app.schemas.*", "app.core.*", "app.api.*"]
+disallow_untyped_defs = true
+warn_return_any = true
+no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+# Prevent transitive errors from non-strict modules from blocking checks on schemas/core/api
+module = ["app.agents.*", "app.services.*"]
+follow_imports = "silent"
+
+[tool.pydantic-mypy]
+init_forbid_extra = false
+init_typed = true
+warn_required_dynamic_aliases = true

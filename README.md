@@ -105,7 +105,7 @@ flowchart TD
 
 ## 🛠️ 11 Specialized Internal Tools & Function Calling
 
-The gateway connects with Django's internal API via `X-Internal-Secret` authentication. Tools are declared in [`app/agents/tools.py`](file:///app/agents/tools.py) and dispatched by `execute_tool()`.
+The gateway connects with Django's internal API via `X-Internal-Secret` authentication. Tools are declared in [`app/agents/tools.py`](./app/agents/tools.py) and dispatched by `execute_tool()`.
 
 Two grounding mechanisms run side by side, deliberately:
 1. **Eager grounding** — each agent's `get_context_augmentation()` performs Python-side keyword routing and injects the resulting JSON into the prompt before inference. Always on; this is what produces an answer when no API key is configured.
@@ -134,7 +134,7 @@ Two grounding mechanisms run side by side, deliberately:
 | **3** | `find_similar_products` | `POST /api/v1/internal/catalog/embeddings/similar/` | Vector neighbours of a given product, for "algo parecido a X" and cross-sell. |
 | **4** | `list_catalog_facets` | `GET /api/v1/internal/catalog/facets/` | Valid category and brand values, so the model never invents a filter value that does not exist. |
 
-> ⚠️ **Status of the Django side**: the RAG endpoints above (vector search, facets, item verification, similarity, and the embeddings outbox) are **not yet live in the Django monolith** — that is the other team's Fase 0. Until they ship, `app/services/django_api.py` serves realistic **in-code mock fallbacks** on HTTP failure, so the gateway is fully testable end to end. One module deliberately has **no** mock fallback: `app/services/embeddings.py` never fabricates a vector, because a fake embedding written into the index would corrupt search ranking permanently and undetectably.
+> **Status of the Django side**: `ecommerce_Django` now implements all 19 `/api/v1/internal/` endpoints (including vector search, facets, item verification, similarity, and the embeddings outbox). For standalone local or offline testing, `ENABLE_MOCK_FALLBACK` (enabled by default whenever `ENVIRONMENT != "production"`) serves mock responses sourced from [`data/catalog_fixture.json`](./data/catalog_fixture.json). One module deliberately has **no** mock fallback: `app/services/embeddings.py` never fabricates a vector, because a fake embedding written into the index would corrupt search ranking permanently and undetectably.
 
 ---
 
@@ -202,7 +202,7 @@ Every catalog method in `app/services/django_api.py` emits the same item shape, 
 
 Also present on every item: `currency`, `description`, `in_stock`, a **deprecated** `name` mirror of `title` (kept only for older widget builds — do not write new code against it), and the per-method score field: `similarity` for semantic search, `match_score` for lexical search, `semantic_score` for similarity neighbours.
 
-The development mocks are **not** hand-written in Python: they are loaded from [`data/catalog_fixture.json`](file:///data/catalog_fixture.json), the shared mock source for both the gateway team and the Django team, so the two sides cannot drift apart on ids, slugs or prices.
+The development mocks are **not** hand-written in Python: they are loaded from [`data/catalog_fixture.json`](./data/catalog_fixture.json), the shared mock source for both the gateway team and the Django team, so the two sides cannot drift apart on ids, slugs or prices.
 
 ---
 
@@ -210,7 +210,7 @@ The development mocks are **not** hand-written in Python: they are loaded from [
 
 Retrieval uses the **asymmetric** embedding pair: documents are embedded with `RETRIEVAL_DOCUMENT` at ingestion, queries with `RETRIEVAL_QUERY` at search time. Using the same task type on both sides measurably degrades recall.
 
-Ingestion is an **outbox drain** exposed on internal, secret-protected routes ([`app/api/v1/internal_embeddings.py`](file:///app/api/v1/internal_embeddings.py)), all guarded by the `verify_internal_api_secret` dependency:
+Ingestion is an **outbox drain** exposed on internal, secret-protected routes ([`app/api/v1/internal_embeddings.py`](./app/api/v1/internal_embeddings.py)), all guarded by the `verify_internal_api_secret` dependency:
 
 | Method | Endpoint | Behaviour |
 | :--- | :--- | :--- |
@@ -228,7 +228,7 @@ Each task is isolated in its own `try/except`: a poison record is reported via `
 | `EMBEDDING_FALLBACK_MAX_CHARS` (4500) | Same text when the **fallback** model is used. | That model accepts only 2048 tokens. 4500 ≈ 2.2 chars/token, which is what accented product copy actually costs — not the 3 chars/token rule of thumb inherited from English. |
 | `PROMPT_CONTEXT_MAX_CHARS` (24000) | The grounding block injected into a **chat prompt**. | Chat models accept far larger inputs than embedding models, so this is a separate budget. `BaseAgent.build_conversation_contents` enforces it and appends a visible `[...context truncated due to size limit...]` marker; the user's own message is never truncated. |
 
-The character caps stand in for token limits because a deterministic slice costs no CPU, no dependency and no extra round trip on the hot retrieval path — a trade that only holds if the ratio behind them is measured. Recalibrate with [`scripts/calibrate_token_ratio.py`](file:///scripts/calibrate_token_ratio.py), which counts real tokens over real catalog text with the Gemini tokenizer and prints the value to write into `app/core/config.py`. Run it manually and rarely (after a large catalog import, or after switching embedding models); nothing reads it at runtime.
+The character caps stand in for token limits because a deterministic slice costs no CPU, no dependency and no extra round trip on the hot retrieval path — a trade that only holds if the ratio behind them is measured. Recalibrate with [`scripts/calibrate_token_ratio.py`](./scripts/calibrate_token_ratio.py), which counts real tokens over real catalog text with the Gemini tokenizer and prints the value to write into `app/core/config.py`. Run it manually and rarely (after a large catalog import, or after switching embedding models); nothing reads it at runtime.
 
 The GitHub Actions keep-alive workflow calls `/process-pending` on its existing 10-minute schedule (no second cron), which bounds index staleness at roughly 10 minutes even when a `/wake` webhook is lost to a cold start. That step is non-blocking: an embeddings hiccup never marks the keep-alive job as failed.
 
@@ -285,12 +285,12 @@ The microservice integrates the official `google-genai` Python SDK with support 
 
 ### 1. ⏱️ Anti-Hibernation Keep-Alive Engine
 To optimize cloud infrastructure costs on serverless or eco-tier hosting (e.g., Render Free/Eco tier with 15-minute idle spin-down):
-- **Automated CI/CD Workflow**: [`.github/workflows/keep_alive.yml`](file:///.github/workflows/keep_alive.yml) triggers health probes every 10 minutes.
+- **Automated CI/CD Workflow**: [`.github/workflows/keep_alive.yml`](./.github/workflows/keep_alive.yml) triggers health probes every 10 minutes.
 - **Piggybacked Embeddings Drain**: the same job then calls `POST /api/v1/internal/embeddings/process-pending` (60s cap, `continue-on-error`), reusing the existing schedule instead of adding a second cron. This bounds pgvector index staleness at ~10 minutes even if Django's `/wake` webhook is lost to a cold start, and an embeddings hiccup never marks the keep-alive job as failed.
-- **Zero-Dependency Python Utility**: [`scripts/keep_alive.py`](file:///scripts/keep_alive.py) runs on pure standard library (`urllib.request`), measuring exact Round-Trip Time (RTT) in milliseconds with configurable exponential retries.
+- **Zero-Dependency Python Utility**: [`scripts/keep_alive.py`](./scripts/keep_alive.py) runs on pure standard library (`urllib.request`), measuring exact Round-Trip Time (RTT) in milliseconds with configurable exponential retries.
 
 ### 2. 🛡️ LLM Fault Tolerance (Exponential Backoff with Jitter)
-The [`LLMClientService`](file:///app/services/llm_client.py) includes an automated retry interceptor:
+The [`LLMClientService`](./app/services/llm_client.py) includes an automated retry interceptor:
 - Catches transient API hiccups (`429 Rate Limit Exceeded`, `503 Service Unavailable`, `504 Gateway Timeout`, `Resource Exhausted`).
 - Employs an exponential delay multiplier with randomized jitter, preventing synchronization spikes and cascading failures (*Thundering Herd* effect).
 
@@ -382,7 +382,7 @@ cp .env.example .env
 | `TOKEN_VALIDATION_CACHE_MAX_ENTRIES`| Maximum validated tokens held in that cache | `512` |
 | `OPENROUTER_API_KEY` | **Optional** chat/function-calling fallback; empty disables it entirely. Never used for embeddings. | *(empty)* |
 
-The full annotated list lives in [`.env.example`](file:///.env.example).
+The full annotated list lives in [`.env.example`](./.env.example).
 
 ### 3. Local Execution with Virtual Environment
 
@@ -402,28 +402,75 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 - 📖 **Interactive Swagger UI**: [http://localhost:8000/docs](http://localhost:8000/docs)
 - 🔍 **OpenAPI Specification**: [http://localhost:8000/openapi.json](http://localhost:8000/openapi.json)
-- 🖥️ **Frontend Demo**: Open [`frontend/index.html`](file:///frontend/index.html) in your browser.
+- 🖥️ **Frontend Demo**: Open [`frontend/index.html`](./frontend/index.html) in your browser.
+
+---
+
+## Frontend & Drop-in Widget (`frontend/`)
+
+A zero-dependency Vanilla HTML/CSS/ES6+ frontend lives in [`frontend/`](./frontend/):
+
+- **Full-Screen App**: `index.html`, `styles.css`, and `app.js` (multi-agent tabs, live TTFT/token metrics, SSE streaming, markdown tables, session reset).
+- **Drop-in Shadow DOM Widget**: `chat-widget.js` (100% CSS/JS isolation, testable via `demo.html`).
+
+Embed via `<script>` tag before `</body>`:
+
+```html
+<script
+  src="/static/chat-widget.js"
+  data-api-url="https://your-gateway.onrender.com"
+  data-agent="portfolio"
+></script>
+```
+
+Or control it programmatically with `window.AiChatWidget`:
+
+```javascript
+window.AiChatWidget.init({
+  apiUrl: 'https://your-gateway.onrender.com',
+  defaultAgent: 'portfolio', // 'portfolio' | 'ecommerce' | 'analytics' | 'general'
+});
+window.AiChatWidget.open();
+window.AiChatWidget.setAgent('analytics');
+window.AiChatWidget.sendMessage('Generate a monthly KPI comparative table.');
+window.AiChatWidget.clearSession();
+```
+
+Preview locally:
+
+```bash
+cd frontend
+python -m http.server 3000
+# Open http://localhost:3000/index.html or http://localhost:3000/demo.html
+```
 
 ---
 
 ## 🧪 Test Suite & Code Quality
 
-The test suite validates schema integrity, agent dispatching, the internal tool endpoints, tool authorization, Markdown knowledge loading, and error boundaries:
+The test suite contains **667 automated `pytest` tests** validating schema integrity, agent dispatching, internal tool endpoints, 3-layer tool authorization, Markdown knowledge loading, rate limits, cookie ownership, and error boundaries. An offline smoke gate exercises the RAG fallback path without a live backend:
 
 ```bash
-pytest
+pytest -q
+python scripts/verify_rag_offline.py
 ```
+
+Project docs are consolidated in `README.md`, [`AGENTS.md`](./AGENTS.md) (agent rules & architecture invariants), and [`DEVELOPMENT.md`](./DEVELOPMENT.md) (active issues & ecosystem status).
 
 ---
 
 ## 🚢 Production Deployment (Render IaC Blueprint)
 
-The repository provides automated Infrastructure-as-Code (IaC) via **Render Blueprints** ([`render.yaml`](file:///render.yaml)):
+The repository provides automated Infrastructure-as-Code (IaC) via **Render Blueprints** ([`render.yaml`](./render.yaml)):
 
 1. In your [Render Dashboard](https://dashboard.render.com/), click **New + > Blueprint**.
 2. Connect this repository. Render will automatically parse `render.yaml` and provision the Docker web service.
 3. Provide your environment secrets (`GEMINI_API_KEY`, `REDIS_URL`, etc.) under the **Environment** tab.
 4. Continuous Deployment is active: every `git push` to `main` triggers an automatic deploy. Note: `render.yaml` pins the free plan (`plan: free`), which does not support Render's zero-downtime rolling updates — each deploy has a brief downtime window while the new instance starts and passes its healthcheck. A scheduled GitHub Action (`.github/workflows/keep_alive.yml`) pings the service every 10 minutes to prevent the free tier's idle spin-down between real deploys.
+
+Operational notes:
+- **SSE proxy & Uvicorn flags**: `scripts/render_entrypoint.sh` starts Uvicorn with `--timeout-keep-alive 65 --proxy-headers --forwarded-allow-ips='*'` (configurable via `TIMEOUT_KEEP_ALIVE`) so long-lived SSE streams stay open past Render's 60s load balancer timeout and client IP/HTTPS headers are preserved.
+- **Managed TLS Redis**: Upstash and other TLS-enabled Redis services require the `rediss://` URI prefix (double `s`) in `REDIS_URL`.
 
 ---
 

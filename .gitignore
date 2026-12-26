@@ -119,3 +119,8 @@ temp/
 scratch/
 test_results_summary.json
 *.tmp
+
+# ==============================================================================
+# Personal Learning Notes (kept locally, not tracked)
+# ==============================================================================
+TEMAS.md
