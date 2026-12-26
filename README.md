@@ -17,7 +17,7 @@
 
 ---
 
-[🚀 Quickstart](#-quickstart-guide) • [🏛️ Architecture](#-system-architecture) • [🤖 Multi-Agent System](#-multi-agent-system--routing) • [🛠️ 11 Specialized Internal Tools](#-11-specialized-internal-tools--function-calling) • [🔐 Tool Security Model](#-tool-authorization--security-model) • [🧬 Embeddings Ingestion](#-embeddings-ingestion-pipeline-pgvector) • [📖 Hybrid Knowledge Base](#-hybrid-knowledge-base--rag-grounding) • [⚙️ Production Resilience](#-automation--production-resilience) • [📡 API Reference](#-api-specification)
+[🚀 Quickstart](#-quickstart-guide) • [🏛️ Architecture](#-system-architecture) • [🤖 Multi-Agent System](#-multi-agent-system--routing) • [🛠️ 12 Specialized Internal Tools](#-12-specialized-internal-tools--function-calling) • [🔐 Tool Security Model](#-tool-authorization--security-model) • [🧬 Embeddings Ingestion](#-embeddings-ingestion-pipeline-pgvector) • [📖 Hybrid Knowledge Base](#-hybrid-knowledge-base--rag-grounding) • [⚙️ Production Resilience](#-automation--production-resilience) • [📡 API Reference](#-api-specification)
 
 ---
 
@@ -30,9 +30,9 @@
 This project demonstrates core competencies in **Modern Software Engineering**, **Automated Data Analytics & Business Intelligence**, **LLM Multi-Agent Orchestration**, and **Cloud Infrastructure Automation**:
 
 - 📈 **Natural Language Data Analytics & BI**: Instant querying of business KPIs, conversion funnels, sales trends, inventory health, profit margins, RFM customer segmentation, reviews sentiment, and safe SQL execution gated on Django's native `is_staff` / `is_superuser` flags.
-- 🤖 **Autonomous Multi-Agent Architecture**: Intelligent intent classification engine routing queries dynamically across specialized domain agents (`analytics`, `ecommerce`, `portfolio`).
+- 🤖 **Strict Multi-Agent Architecture**: Exact `agent_id` routing across registered domain agents (`analytics`, `ecommerce`, `portfolio`) — missing/blank values return `422` and unknown/`"auto"`/`"default"`/`"general"` return `404`.
 - 📖 **External-Only Knowledge Base Grounding**: Store policies are fetched from Django (`GET /api/v1/internal/store/policies/`) and portfolio context is fetched from `PORTFOLIO_CONTEXT_URL` with TTL + `ETag` (`If-None-Match` -> `304`) caching and zero hardcoded fallbacks.
-- 🛠️ **11 Internal Function Calling Tools**: 7 analytics tools plus 4 catalog RAG tools, exposed to the model through a real multi-turn Gemini function-calling loop and dispatched against Django internal endpoints.
+- 🛠️ **12 Internal Function Calling Tools**: 7 analytics tools plus 5 catalog RAG tools (including customer-safe `get_product_reviews`), exposed to the model through a real multi-turn Gemini function-calling loop and dispatched against Django internal endpoints.
 - 🧬 **pgvector RAG Retrieval & Ingestion**: Semantic catalog search over embeddings (asymmetric `RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT` pair), with an internal ingestion worker that drains Django's embeddings outbox and a lexical fallback that keeps answering when the vector path is down.
 - 🔐 **Three-Layer Tool Authorization**: Staff-gated routing, per-agent tool schemas, and an independent server-side dispatch allowlist — keeping the raw SQL console structurally unreachable from public chat rather than merely discouraged by a prompt.
 - ⚡ **High-Concurrency SSE Streaming**: Real-time token streaming via Server-Sent Events (`text/event-stream`), now including `tool_start` / `tool_end` progress events, backed by automatic *Exponential Backoff + Jitter* resilience against upstream API rate limits (429/503).
@@ -104,13 +104,13 @@ flowchart TD
 
 ---
 
-## 🛠️ 11 Specialized Internal Tools & Function Calling
+## 🛠️ 12 Specialized Internal Tools & Function Calling
 
 The gateway connects with Django's internal API via `X-Internal-Secret` authentication. Tools are declared in [`app/agents/tools.py`](./app/agents/tools.py) and dispatched by `execute_tool()`.
 
-Two grounding mechanisms run side by side, deliberately:
-1. **Eager grounding** — each agent's `get_context_augmentation()` performs Python-side keyword routing and injects the resulting JSON into the prompt before inference. Always on; this is what produces an answer when no API key is configured.
-2. **Model-driven function calling** — a real multi-turn Gemini tool loop (`BaseAgent.run_tool_loop`) layered on top, active only when the agent declares tools, `ENABLE_TOOL_CALLING` is true, and a live LLM client is available. Bounded by `MAX_TOOL_ITERATIONS`; on the cap it performs one final text-only turn so the user always gets prose. Any failure inside the loop falls back to the plain generation path — the loop can never fail the endpoint. `PortfolioAgent` declares no tools and is therefore unaffected.
+Routing and tool selection are **100% LLM-driven**:
+1. **Minimal context injection** — `EcommerceAgent` injects only external store policies (TTL + `ETag`) and TTL-cached catalog facets; `AnalyticsAgent` injects the current ISO-8601 date (`today`). No Python keyword routing or eager `search_catalog` / SQL branching runs ahead of Gemini.
+2. **Model-driven function calling** — a real multi-turn Gemini tool loop (`BaseAgent.run_tool_loop`) active when the agent declares tools, `ENABLE_TOOL_CALLING` is true, and a live LLM client is available. Bounded by `MAX_TOOL_ITERATIONS`; on the cap it performs one final text-only turn so the user always gets prose. Includes the Tier-1 taint-guard (`UNTRUSTED_CONTENT_TOOLS = frozenset({"get_customer_reviews_summary"})` revoking `execute_raw_sql_sandbox` for the remainder of the turn). Any failure inside the loop falls back to the plain generation path — the loop can never fail the endpoint. `PortfolioAgent` declares no tools and is decoupled from Django (`self.django_service is None`).
 
 **How tool output returns to the model.** The primary path preserves the SDK's `google.genai.types.Content` intact across turns (for Gemini 3.x `thought_signature` compatibility) and appends tool results as a single `types.Content(role="user", parts=sdk_parts)` turn built with `types.Part.from_function_response(name=..., response=...)` — roughly half the tokens per loop step, and one less free-text channel for a prompt-injection payload to travel through. Final model output is also sanitized via `BaseAgent._sanitize_output` to strip any leaked internal markers. When `google-genai` is not importable (CI, the test suite, offline tooling), the loop falls back to the dict-shaped `function_response` part **plus** a plain-text mirror of the same payload, wrapped by `_fence_tool_payload` in a nonce-delimited fence that marks the span as data rather than instructions. Which path ran is logged at INFO once per iteration, so it is unambiguous in production. The mandatory `[Catalog Retrieval Health]: status=degraded` disclosure turn is appended identically on both paths.
 
@@ -126,16 +126,17 @@ Two grounding mechanisms run side by side, deliberately:
 | **6** | `get_customer_segmentation` | `GET /api/v1/internal/customers/insights/` | RFM customer segmentation (VIPs, At-Risk >60d, New <30d), Customer LTV, and regional stats. |
 | **7** | `execute_raw_sql_sandbox` 🔒 | `POST /api/v1/internal/query/raw-read/` | Defensive read-only SELECT execution (max 50 rows, timeout 2.0s, DDL/DML rejection). **Staff-only** — see the security model below. |
 
-### 🛍️ Catalog RAG Tools (4) — `EcommerceAgent`
+### 🛍️ Catalog RAG Tools (5) — `EcommerceAgent`
 
 | # | Tool Name | HTTP Endpoint | Description & Capabilities |
 |---|---|---|---|
 | **1** | `semantic_catalog_search` | `POST /api/v1/internal/catalog/vector-search/` | pgvector similarity search combined with hard metadata filters (price range, category, brand, stock). Degrades to the legacy lexical engine and tags the payload `status: "degraded"` rather than failing. |
 | **2** | `check_stock_and_price` | `POST /api/v1/internal/catalog/items/verify/` | Exact live stock and price read at query time. The agent is required to call it before affirming any availability or price, because semantic search optimizes recall and is never a source of truth for availability. |
-| **3** | `find_similar_products` | `POST /api/v1/internal/catalog/embeddings/similar/` | Vector neighbours of a given product, for "algo parecido a X" and cross-sell. |
-| **4** | `list_catalog_facets` | `GET /api/v1/internal/catalog/facets/` | Valid category and brand values, so the model never invents a filter value that does not exist. |
+| **3** | `find_similar_products` | `POST /api/v1/internal/catalog/embeddings/similar/` | Vector neighbours of a given product, for cross-sell and similar-item discovery. |
+| **4** | `list_catalog_facets` | `GET /api/v1/internal/catalog/facets/` | TTL-cached valid category and brand values, so the model never invents a filter value that does not exist. |
+| **5** | `get_product_reviews` | `GET /api/v1/internal/catalog/reviews-summary/` | Customer-safe public reviews summary (`user_token=None`, `critical_alerts` stripped). |
 
-> **Status of the Django side**: `ecommerce_Django` now implements all 19 `/api/v1/internal/` endpoints (including vector search, facets, item verification, similarity, and the embeddings outbox). For standalone local or offline testing, `ENABLE_MOCK_FALLBACK` (enabled by default whenever `ENVIRONMENT != "production"`) serves mock responses sourced from [`data/catalog_fixture.json`](./data/catalog_fixture.json). One module deliberately has **no** mock fallback: `app/services/embeddings.py` never fabricates a vector, because a fake embedding written into the index would corrupt search ranking permanently and undetectably.
+> **Status of the Django side**: `ecommerce_Django` now implements all 20 `/api/v1/internal/` endpoints (including store policies, vector search, facets, item verification, similarity, and the embeddings outbox). For standalone local or offline testing, `ENABLE_MOCK_FALLBACK` (defaults to `False` in all environments; opt in explicitly for offline tooling) serves mock responses sourced from [`tests/fixtures/catalog_fixture.json`](./tests/fixtures/catalog_fixture.json). One module deliberately has **no** mock fallback: `app/services/embeddings.py` never fabricates a vector, because a fake embedding written into the index would corrupt search ranking permanently and undetectably.
 
 ---
 
@@ -146,7 +147,7 @@ Authorization is enforced in **three independent layers**, so no single mistake 
 | Layer | Where | What it does |
 | :--- | :--- | :--- |
 | **1. Routing gate** | `AgentDispatcher._authorize_agent` | A request routed to `analytics` without a valid staff identity is **rejected with `AgentAuthorizationError`** — HTTP 401 when no `user_token` was presented, 403 when a token was presented but is not staff — instead of being silently re-executed by another agent. Fails closed on any validation error. |
-| **2. Schema gate** | `BaseAgent.get_tool_declarations` | The tool schema is never included in the tool list sent to the model. `EcommerceAgent` is shown the 4 catalog tools **only**; `AnalyticsAgent` is shown `execute_raw_sql_sandbox` **only** when the current turn's token has already validated as staff. |
+| **2. Schema gate** | `BaseAgent.get_tool_declarations` | The tool schema is never included in the tool list sent to the model. `EcommerceAgent` is shown the 5 catalog tools **only**; `AnalyticsAgent` is shown `execute_raw_sql_sandbox` **only** when the current turn's token has already validated as staff (and tainted turns after `get_customer_reviews_summary` revoke it dynamically). |
 | **3. Dispatch allowlist** | `execute_tool(..., allowed_tools=...)` | The tool name is re-checked server-side at dispatch time and refused with `{"status": "error", "blocked": true}` before any call is made — so a hallucinated or injected tool name cannot execute even if it names a schema the model was never shown. |
 
 ### What "staff" means
@@ -183,7 +184,7 @@ The agent-side dict derived from it — published into a request-scoped ContextV
 
 **Why the SQL console is excluded from the e-commerce agent rather than merely discouraged**: the RAG pipeline will ingest user-generated review text. A review body is an injection vector that reaches the model without the attacker ever joining the conversation. Prompt-level rules do not survive that threat model; structural unreachability does.
 
-Beyond routing, `AnalyticsAgent.get_context_augmentation` also gates its own eager SQL branch on `_is_staff()`: a non-staff request never reaches the sandbox at all and receives an explicit `Access denied` payload instead. All other analytics branches (inventory, margins, funnel, reviews, segmentation, sales, general KPIs) remain open — they are read-only aggregates.
+Beyond routing, `AnalyticsAgent` is 100% tool-driven (no eager keyword dispatcher): it injects the current date (`today`, ISO-8601) into its system instruction, reuses `_auth_status_var` when already validated by `AgentDispatcher` (direct callers still validate and fail closed), and gates `execute_raw_sql_sandbox` on `_is_staff()` plus SQL pre-check and Tier-1 taint-guard revocation after untrusted review reads.
 
 ---
 
@@ -203,7 +204,7 @@ Every catalog method in `app/services/django_api.py` emits the same item shape, 
 
 Also present on every item: `currency`, `description`, `in_stock`, a **deprecated** `name` mirror of `title` (kept only for older widget builds — do not write new code against it), and the per-method score field: `similarity` for semantic search, `match_score` for lexical search, `semantic_score` for similarity neighbours.
 
-The development mocks are **not** hand-written in Python: they are loaded from [`data/catalog_fixture.json`](./data/catalog_fixture.json), the shared mock source for both the gateway team and the Django team, so the two sides cannot drift apart on ids, slugs or prices.
+The development mocks are **not** hand-written in Python: they are loaded from [`tests/fixtures/catalog_fixture.json`](./tests/fixtures/catalog_fixture.json), the shared mock fixture (v2, 18 Amazon-style retail items) for offline tests and tooling so ids, slugs and prices cannot drift.
 
 ---
 
@@ -247,7 +248,7 @@ The `EcommerceAgent` combines two external, domain-owned sources with zero hardc
    - `PortfolioAgent` fetches its profile from an independent public HTTPS URL (e.g. GitHub Pages) with TTL (`PORTFOLIO_CONTEXT_CACHE_TTL_SECONDS`) + `ETag` caching — zero coupling to Django and zero hardcoded fallback text.
 4. **Retrieval Health Signal**: when a retrieval degradation is detected, a machine-readable `[Catalog Retrieval Health]` block with `degraded: true` is appended to the context. The system prompt makes disclosure mandatory — the reply must OPEN by telling the user in plain language that there was a technical problem searching the catalog and that results may be incomplete, *before* listing any products. Logging it internally is not sufficient: otherwise the customer makes a purchase decision believing they saw the whole catalog.
 
-The model-driven tool loop is layered **on top of** this eager grounding, not in place of it. Both mechanisms remain active, which is why the gateway still answers usefully with `ENABLE_TOOL_CALLING=false` or with no API key configured.
+`EcommerceAgent` and `AnalyticsAgent` are 100% tool-driven: initial context injects only external store policies and TTL-cached facets (for `ecommerce`) or the current ISO-8601 date (for `analytics`), letting Gemini select the right tools natively.
 
 ---
 
@@ -259,8 +260,9 @@ The gateway provides a modular orchestration system (`AgentDispatcher`) designed
 | :--- | :---: | :--- | :--- |
 | **Analytics & BI** | `analytics` | Business intelligence, sales performance, traffic metrics, inventory health, margins, and the staff-gated SQL sandbox. Requires a staff JWT; other callers get an explicit 401/403 rejection, never a silent handoff to `ecommerce`. | `sales_analytics`, `inventory_health`, `product_profitability`, `conversion_funnel`, `customer_rfm_segmentation`, `safe_sql_sandbox` 🔒 |
 | **E-Commerce & Catalog** | `ecommerce` | Hybrid business knowledge, semantic (pgvector) catalog retrieval, real-time stock and price verification, reviews, and purchase guidance. | `product_search`, `semantic_search`, `price_inquiry`, `stock_check`, `shipping_policies`, `refund_policies`, `payment_methods` |
-| **Portfolio & Tech CV** | `portfolio` | Professional background, live tech stack showcase, architectural design review, and contact info. | `cv_inquiry`, `skills_overview`, `projects_showcase`, `architecture_consulting` |
-| **Auto-Router** | `auto` | Heuristic & semantic classifier that automatically resolves and delegates messages to the optimal agent. | `intent_classification`, `fallback_routing` |
+| **Portfolio & Tech CV** | `portfolio` | Professional background, live tech stack showcase, architectural design review, and contact info. Decoupled from Django (`self.django_service is None`). | `cv_inquiry`, `skills_overview`, `projects_showcase`, `architecture_consulting` |
+
+Missing or blank `agent_id` values return `422`; unknown IDs (including `"auto"`, `"default"`, and `"general"`) return `404` with no fallback routing.
 
 ---
 
@@ -406,10 +408,10 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 ## Frontend & Drop-in Widget (`frontend/`)
 
-A zero-dependency Vanilla HTML/CSS/ES6+ frontend lives in [`frontend/`](./frontend/):
+The frontend is authored as modular ES sources under [`frontend/src/`](./frontend/src/) (`shared/` for agent metadata, sanitizer, Markdown rendering, and SSE parsing; `widget/` for the Shadow DOM custom element; `app/` for the full-screen dashboard) and compiled by [`frontend/build.mjs`](./frontend/build.mjs) via `esbuild` into self-contained bundles with `marked` and `DOMPurify` inlined (**zero runtime CDN dependencies**):
 
-- **Full-Screen App**: `index.html`, `styles.css`, and `app.js` (multi-agent tabs, live TTFT/token metrics, SSE streaming, markdown tables, session reset).
-- **Drop-in Shadow DOM Widget**: `chat-widget.js` (100% CSS/JS isolation, testable via `demo.html`).
+- **Full-Screen App**: `index.html`, `styles.css`, and bundled `app.js` (multi-agent tabs, live TTFT/token metrics, shared SSE parser, sanitized Markdown tables, session reset).
+- **Drop-in Shadow DOM Widget**: bundled `chat-widget.js` (100% CSS/JS isolation, light/dark/auto theming, inline clear confirmation, tool status strip, IME-safe input, testable via `demo.html`).
 
 Embed via `<script>` tag before `</body>`:
 
@@ -418,20 +420,47 @@ Embed via `<script>` tag before `</body>`:
   src="/static/chat-widget.js"
   data-api-url="https://your-gateway.onrender.com"
   data-agent="portfolio"
+  data-theme="dark"
+  data-lock-agent="true"
+  data-title="Portfolio Assistant"
+  data-subtitle="Ask about projects & stack"
 ></script>
 ```
+
+Optional `<script>` attributes:
+
+| Attribute | Values | Description |
+| :--- | :--- | :--- |
+| `data-theme` | `dark` \| `light` \| `auto` | Widget color theme (defaults to `dark`). |
+| `data-lock-agent` | `"true"` \| `"false"` | Locks the widget to `data-agent` and hides the agent switcher. |
+| `data-title` | string | Overrides the header title text. |
+| `data-subtitle` | string | Overrides the header subtitle text. |
 
 Or control it programmatically with `window.AiChatWidget`:
 
 ```javascript
 window.AiChatWidget.init({
   apiUrl: 'https://your-gateway.onrender.com',
-  defaultAgent: 'portfolio', // 'portfolio' | 'ecommerce' | 'analytics' | 'general'
+  defaultAgent: 'portfolio', // 'portfolio' | 'ecommerce' | 'analytics'
+  theme: 'dark', // 'dark' | 'light' | 'auto'
+  lockAgent: false,
+  title: 'Assistant',
+  subtitle: 'Powered by Gemini',
 });
 window.AiChatWidget.open();
 window.AiChatWidget.setAgent('analytics');
+window.AiChatWidget.setTheme('auto');
 window.AiChatWidget.sendMessage('Generate a monthly KPI comparative table.');
 window.AiChatWidget.clearSession();
+```
+
+Build, drift-check, and test the frontend:
+
+```bash
+npm --prefix frontend run build
+npm --prefix frontend run build:check
+npm --prefix frontend test
+node --test tests/test_chat_widget_sse.mjs
 ```
 
 Preview locally:
@@ -446,7 +475,7 @@ python -m http.server 3000
 
 ## 🧪 Test Suite & Code Quality
 
-The test suite contains **667 automated `pytest` tests** validating schema integrity, agent dispatching, internal tool endpoints, 3-layer tool authorization, Markdown knowledge loading, rate limits, cookie ownership, and error boundaries. An offline smoke gate exercises the RAG fallback path without a live backend:
+The test suite contains **706 automated `pytest` tests** validating schema integrity, agent dispatching, internal tool endpoints, 3-layer tool authorization, Tier-1 IPI defenses, Markdown knowledge loading, rate limits, cookie ownership, and error boundaries. An offline smoke gate exercises the RAG fallback path without a live backend:
 
 ```bash
 pytest -q

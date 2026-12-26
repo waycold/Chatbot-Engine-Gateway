@@ -6,13 +6,13 @@ Maps all 9 feature domains to primary modules and test suites, and documents the
 
 | # | Domain | Primary Modules | Primary Tests |
 | :--- | :--- | :--- | :--- |
-| 1 | **Chat & SSE Streaming** | `app/api/v1/chat.py`, `app/schemas/payload.py`, `frontend/chat-widget.js`, `frontend/app.js`, `frontend/index.html`, `frontend/demo.html`, `frontend/styles.css` | `tests/test_api_chat.py`, `tests/test_sse_tool_events.py`, `tests/test_schemas.py`, `tests/test_cross_repo_contracts.py` |
+| 1 | **Chat & SSE Streaming** | `app/api/v1/chat.py`, `app/schemas/payload.py`, `frontend/src/`, `frontend/build.mjs`, `frontend/package.json`, `frontend/chat-widget.js`, `frontend/app.js`, `frontend/index.html`, `frontend/demo.html`, `frontend/styles.css` | `tests/test_api_chat.py`, `tests/test_sse_tool_events.py`, `tests/test_schemas.py`, `tests/test_cross_repo_contracts.py`, `frontend/tests/markdown.test.mjs`, `frontend/tests/sse.test.mjs`, `frontend/tests/widget.test.mjs`, `tests/test_chat_widget_sse.mjs` |
 | 2 | **Multi-Agent Routing & Tool Loop** | `app/agents/dispatcher.py`, `app/agents/base.py`, `app/agents/ecommerce.py`, `app/agents/portfolio.py`, `app/agents/analytics.py`, `app/agents/tools.py`, `app/agents/exceptions.py` | `tests/test_agents.py`, `tests/test_dispatcher_routing.py`, `tests/test_tool_loop.py` |
-| 3 | **Auth, 3-Layer Tool Authorization & Security** | `app/core/security.py`, `app/agents/dispatcher.py`, `app/agents/analytics.py`, `app/agents/tools.py`, `app/api/v1/chat.py`, `app/services/django_api.py` | `tests/test_tool_authorization.py`, `tests/test_agent_authorization_api.py`, `tests/test_chat_security.py` |
+| 3 | **Auth, 3-Layer Tool Authorization & Tier-1 IPI Defenses** | `app/core/security.py`, `app/agents/dispatcher.py`, `app/agents/base.py`, `app/agents/analytics.py`, `app/agents/tools.py`, `app/api/v1/chat.py`, `app/services/django_api.py` | `tests/test_tool_authorization.py`, `tests/test_agent_authorization_api.py`, `tests/test_chat_security.py` |
 | 4 | **Configuration & Rate Limiting** | `app/core/config.py`, `app/core/rate_limit.py`, `app/main.py` | `tests/test_config.py`, `tests/test_chat_security.py` |
 | 5 | **LLM Client & Streaming** | `app/services/llm_client.py` | `tests/test_services.py`, `tests/test_api_chat.py` |
 | 6 | **Session Memory & Agent Isolation** | `app/services/memory.py` | `tests/test_services.py`, `tests/test_chat_security.py` |
-| 7 | **RAG, Embeddings & External Context** | `app/services/embeddings.py`, `app/services/catalog_search.py`, `app/services/knowledge_base.py`, `data/catalog_fixture.json`, `scripts/verify_rag_offline.py`, `scripts/calibrate_token_ratio.py` | `tests/test_embeddings.py`, `tests/test_catalog_search.py`, `tests/test_knowledge_base.py`, `tests/test_calibrate_token_ratio.py`, `tests/test_cross_repo_contracts.py` |
+| 7 | **RAG, Embeddings & External Context** | `app/services/embeddings.py`, `app/services/catalog_search.py`, `app/services/knowledge_base.py`, `tests/fixtures/catalog_fixture.json`, `scripts/verify_rag_offline.py`, `scripts/calibrate_token_ratio.py` | `tests/test_embeddings.py`, `tests/test_catalog_search.py`, `tests/test_knowledge_base.py`, `tests/test_calibrate_token_ratio.py`, `tests/test_cross_repo_contracts.py` |
 | 8 | **Internal Ops (Embeddings Outbox & Search Stats)** | `app/api/v1/internal_embeddings.py`, `app/api/v1/internal_search.py`, `scripts/keep_alive.py`, `.github/workflows/keep_alive.yml` | `tests/test_internal_embeddings.py`, `tests/test_search_stats.py`, `tests/test_cross_repo_contracts.py` |
 | 9 | **Health, Django Client & Container Infra** | `app/main.py`, `app/services/django_api.py`, `Dockerfile`, `.dockerignore`, `render.yaml`, `scripts/render_entrypoint.sh` | `tests/test_health.py`, `tests/test_docker_and_infra.py`, `tests/test_services.py`, `tests/test_cross_repo_contracts.py` |
 
@@ -22,7 +22,7 @@ Maps all 9 feature domains to primary modules and test suites, and documents the
 
 | Method & Path | Auth / Protection | Contract & Response Shape |
 | :--- | :--- | :--- |
-| `POST /api/v1/chat` | Public; `slowapi` session + IP limits; mints `chat_session_owner` `HttpOnly` cookie on first use | Body: `ChatRequest` (`agent_id`, `session_id`, `message`, optional `stream`, `user_token`, `context`). Response `200`: `ChatResponse` (`agent_id`, `session_id`, `message`, `metadata`). Errors: `401`/`403` auth, `404` unknown agent, `422` validation, `429` rate limit, `500` LLM/internal, `504` timeout. |
+| `POST /api/v1/chat` | Public; `slowapi` session + IP limits; mints `chat_session_owner` `HttpOnly` cookie on first use | Body: `ChatRequest` (`agent_id` stripped & strictly validated non-blank — `422` on missing/empty/blank, `404` on unknown/`"auto"`/`"default"`/`"general"`; `session_id`; `message` with `max_length=4000` — `422` on overflow; optional `stream`, `user_token`, `context`). Response `200`: `ChatResponse` (`agent_id`, `session_id`, `message`, `metadata`). Errors: `401`/`403` auth, `404` unknown agent, `422` validation, `429` rate limit, `500` LLM/internal, `504` timeout. |
 | `POST /api/v1/chat/stream` | Public; `slowapi` session + IP limits; mints `chat_session_owner` `HttpOnly` cookie on first use | Content-Type `text/event-stream`. Exact SSE wire sequence: optional named progress frames (`event: tool_start`, `event: tool_end` with `data` JSON including `agent_id`, `session_id`) -> anonymous `data: <StreamTokenChunk>` frames with `done: false` -> closing anonymous `data: <StreamTokenChunk>` with `token: ""`, `done: true`, `metadata` (`total_tokens_yielded`, `latency_ms`, `agent_name`) -> `data: [DONE]`. Mid-stream error emits `event: error` with `data: {"error": ..., "status_code": 429\|504\|500, "done": true}`. |
 | `GET /api/v1/chat/agents` | Public | `200`: `AgentListResponse` (`{"agents": [{"agent_id", "name", "description", "capabilities"}, ...]}`). |
 | `GET /api/v1/chat/history/{session_id}` | Requires matching `chat_session_owner` `HttpOnly` cookie | `200`: `SessionHistoryResponse` (`session_id`, `messages`, `total_messages`). Returns **`404`** (never `403`) on missing, mismatched, or unknown session. |
@@ -51,7 +51,7 @@ All requests send `X-Internal-Secret` header over a pooled `httpx.AsyncClient`.
 | `POST /api/v1/internal/auth/validate-token/` | `{"token": str}` | Django envelope `{"valid": bool, "user": {"id", "username", "is_staff", "is_superuser"}}` normalized to `{"valid", "user_id", "username", "is_staff", "is_superuser", "error"}`. Always fails closed. |
 | `POST /api/v1/internal/catalog/vector-search/` | `{"query_vector": list[float], "query_text": str, "top_k": int, "in_stock_only": bool, optional "min_price", "max_price", "category", "brand"}` | `{"status", "query", "top_k", "count", "items": [...], "engine": "pgvector"}`; items shaped to canonical catalog contract. |
 | `POST /api/v1/internal/catalog/items/verify/` | `{"item_ids": list[int]}` and/or `{"slugs": list[str]}` | `{"status", "checked_at", "items": [...], "not_found": [...]}`. |
-| `GET /api/v1/internal/catalog/facets/` | Query param `facet` (`"category" \| "brand" \| "both"`) | `{"status", "facet", "categories": list[str], "brands": list[str]}` (key presence matches requested facet). |
+| `GET /api/v1/internal/catalog/facets/` | Query param `facet` (`"category" \| "brand" \| "both"`) | `{"status", "facet", "categories": list[str], "brands": list[str]}` (key presence matches requested facet). Cached in-process with `CATALOG_FACETS_TTL_SECONDS = 600.0` (`clear_facets_cache()`); caches only HTTP `200` `status == "success"` responses (copy-isolated), slicing `"both"` for `"category"`/`"brand"`. |
 | `GET /api/v1/internal/catalog/embeddings/pending/` | Query param `limit` | `{"status", "count", "tasks": [{"task_id", "item_id", "text", "content_hash"}, ...]}`. |
 | `POST /api/v1/internal/catalog/embeddings/upsert/` | `{"item_id", "task_id", "vector", "content_hash", "model_name"}` | `{"status", "task_id", "item_id", "dimensions"}`. |
 | `POST /api/v1/internal/catalog/embeddings/mark-error/` | `{"task_id", "error"}` | `{"status", "task_id", "marked": "error"}`. |
@@ -59,6 +59,23 @@ All requests send `X-Internal-Secret` header over a pooled `httpx.AsyncClient`.
 | **External Portfolio Context (`PORTFOLIO_CONTEXT_URL`)** | Public HTTPS `GET` (no `X-Internal-Secret`), optional `If-None-Match` | `200`: Markdown or JSON (`{"content": str}` or structured JSON) with `ETag`; `304 Not Modified` on cache hit. Independent of Django; returns `None` on failure (no hardcoded fallback). |
 | **Additional Django Endpoints** | `POST .../embeddings/similar/`, `POST .../semantic-search/`, `GET .../catalog/search/` (fallback `/api/products/`), `GET .../catalog/items/{id}/`, `GET .../catalog/reviews-summary/`, `GET .../analytics/{query,margins,funnel,metrics}/`, `GET .../inventory/health/`, `GET .../customers/insights/`, `POST .../query/raw-read/`, `GET .../internal/health/` | Used by specialized tools and `/health/details`. |
 
-### 4. Shared Catalog Fixture Contract (`data/catalog_fixture.json`)
+### 4. Agent Tooling & Tier-1 IPI Defenses
 
-Single mock catalog source for Gateway development and offline tests. Every item in `items` MUST expose all **7 required keys**: `id`, `title`, `slug`, `price`, `stock`, `brand`, `category` (`name` is deprecated).
+- **Decoupled `PortfolioAgent`:** `BaseAgent.__init__` sets `self.django_service: Optional[DjangoAPIService] = django_service` (`None` unless supplied); `PortfolioAgent` stays 100% decoupled from Django (`self.django_service is None`). Only `EcommerceAgent` and `AnalyticsAgent` wire `get_django_api_service()`.
+- **Tool registry (12 total):** 5 catalog RAG tools (`semantic_catalog_search`, `check_stock_and_price`, `find_similar_products`, `list_catalog_facets`, plus customer-safe public `get_product_reviews` calling `get_customer_reviews_summary(..., user_token=None)` with `critical_alerts` stripped) and 7 analytics tools (including staff-gated `execute_raw_sql_sandbox`).
+- **Pure LLM-driven agent context:** `EcommerceAgent` injects only external store policies (TTL + `ETag`) and TTL-cached facets (`get_catalog_facets(facet="both")`); `AnalyticsAgent` injects current date (`today`, ISO-8601), reuses `_auth_status_var` from `AgentDispatcher` (direct callers still validate & fail closed returning `[Auth Context]`), and returns `None` when staff is authorized.
+- **Tier-1 Indirect Prompt Injection (IPI) defenses:**
+  1. `BaseAgent.run_tool_loop` taint-guard (`UNTRUSTED_CONTENT_TOOLS = frozenset({"get_customer_reviews_summary"})`) revokes `execute_raw_sql_sandbox` from `allowed_tools` and `working_declarations`/`tools_payload` for the rest of the turn (including later calls in the same batch).
+  2. `ChatRequest.message` enforces `max_length=4000` (`422` on overflow).
+  3. Explicit Anti-IPI rules in `EcommerceAgent` (Rule 5) and `AnalyticsAgent` (Rule 8) system instructions.
+  4. `BaseAgent._sanitize_output()` strips external Markdown images (`![alt](https://...)` / `//...`). The primary tool-loop path sanitizes `final_text` in full before chunking; the plain streaming fallback sanitizes per chunk (split tags are stripped in persisted memory).
+  5. `DjangoAPIService.execute_raw_sql_sandbox()` pre-check enforces `^(?:select|with)\b`, allows at most one trailing `;`, and rejects internal `;`, `--`, `/*`, `*/` in addition to the forbidden keyword blocklist.
+
+### 5. `DjangoAPIService` Catalog Error Semantics
+
+- `DjangoCatalogError(RuntimeError)` distinguishes HTTP `200` empty responses (`search_catalog()` returns `[]`) from total endpoint failure when `ENABLE_MOCK_FALLBACK=False` (raises `DjangoCatalogError`).
+- `legacy_lexical_search()` REST fallback forwards `in_stock_only`, `min_price`, `max_price`, and `brand` with `limit = min(max(top_k * 5, 50), 100)`.
+
+### 6. Shared Catalog Fixture Contract (`tests/fixtures/catalog_fixture.json`)
+
+Single mock catalog source for Gateway offline tests and tooling (v2: 18 Amazon-style retail items, 6 categories, 8 brands, OOS items `id: 9` and `id: 12`). Every item in `items` MUST expose all **7 required keys**: `id`, `title`, `slug`, `price`, `stock`, `brand`, `category` (`name` is deprecated).
