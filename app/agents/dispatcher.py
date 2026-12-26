@@ -69,7 +69,11 @@ STRONG_TOOL_HINTS: dict[str, str] = {
     r'\bbest[- ]?sell(ing|er)': "get_product_profitability",
     r'\bmás vendid': "get_product_profitability",
     r'\bmas vendid': "get_product_profitability",
-    r'\btop\s+\d*\s*produc': "get_product_profitability",
+    # Require explicit analytical signals (sales, revenue, profitability, margins, best-selling)
+    # so e-commerce shopping queries like "Top 8 productos de categoría videojuegos más baratos"
+    # do not trigger a profitability tool hint.
+    r'\btop\s+\d*\s*produc\w*\b.*\b(?:ventas?|ingresos?|rentab\w*|m[áa]rgen\w*|vendid\w*|sales|revenue|profit\w*|margin\w*|selling)\b': "get_product_profitability",
+    r'\b(?:ventas?|ingresos?|rentab\w*|m[áa]rgen\w*|sales|revenue|profit\w*|margin\w*)\b.*\btop\s+\d*\s*produc': "get_product_profitability",
 }
 
 

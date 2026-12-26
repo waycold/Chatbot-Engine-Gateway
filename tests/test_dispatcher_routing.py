@@ -162,7 +162,7 @@ class TestGetStrongToolHint:
             ("What are the top 5 best-selling products?", "get_product_profitability"),
             ("top 5 productos más vendidos", "get_product_profitability"),
             ("cuáles son los productos mas vendidos", "get_product_profitability"),
-            ("top 10 productos", "get_product_profitability"),
+            ("top 10 productos por rentabilidad", "get_product_profitability"),
         ],
     )
     def test_strong_hints_match_expected_tool(self, message: str, expected_tool: str) -> None:
