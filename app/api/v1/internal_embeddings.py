@@ -67,7 +67,10 @@ async def process_pending_embeddings(limit: Optional[int] = None) -> dict[str, A
     for task in tasks:
         task_id = str(task.get("task_id", ""))
         try:
-            item_id = int(task.get("item_id"))
+            raw_item_id = task.get("item_id")
+            if raw_item_id is None:
+                raise ValueError("Missing item_id in embedding task.")
+            item_id = int(raw_item_id)
             text = str(task.get("text") or "")
 
             # Ingestion side of the asymmetric pair: documents are RETRIEVAL_DOCUMENT.

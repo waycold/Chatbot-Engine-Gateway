@@ -368,6 +368,30 @@ class TestProcessPendingEmbeddings:
             "the content hash must round-trip so Django can detect stale rows"
         )
 
+    @pytest.mark.asyncio
+    async def test_missing_item_id_is_isolated_and_marked_as_failed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Protects the outbox when a pending task omits item_id (None)."""
+        tasks = [
+            {"task_id": "emb_missing_id", "item_id": None, "text": "Cloud AI Service.", "content_hash": "sha256:x"},
+            {"task_id": "emb_ok", "item_id": 2, "text": "FastAPI Course.", "content_hash": "sha256:y"},
+        ]
+        django = RecordingDjangoService(tasks=tasks)
+        embedder = RecordingEmbeddingService()
+        monkeypatch.setattr(internal_embeddings, "get_django_api_service", lambda: django)
+        monkeypatch.setattr(internal_embeddings, "get_embedding_service", lambda: embedder)
+
+        summary = await process_pending_embeddings()
+
+        assert summary["total"] == 2
+        assert summary["processed"] == 1
+        assert summary["failed"] == 1
+        assert summary["status"] == "partial"
+        assert [mark["task_id"] for mark in django.marked_errors] == ["emb_missing_id"]
+        assert "Missing item_id" in django.marked_errors[0]["error"]
+        assert [upsert["task_id"] for upsert in django.upserts] == ["emb_ok"]
+
 
 # ==============================================================================
 # upsert dimension guard

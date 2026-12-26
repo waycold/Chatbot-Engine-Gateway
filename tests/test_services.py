@@ -1,5 +1,7 @@
 """Unit and Integration tests for Gateway Services (Django API, LLM Client, Redis Memory, Knowledge Base, Tools and Security)."""
+import asyncio
 import json
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1083,6 +1085,38 @@ class TestLLMTimeoutAndOpenRouterFallback:
         assert result == "Recovered after timeout"
         assert mock_client.aio.models.generate_content.call_count == 2
         assert mock_sleep.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_generate_content_stream_enforces_timeout(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Regression: stalled async stream must honor self.timeout and fall back cleanly."""
+        async def _stalled_stream(*args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
+            await asyncio.sleep(5)
+            yield MockGenAIResponse("never reached")
+
+        mock_client = MagicMock()
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        mock_client.aio.models.generate_content_stream = MagicMock(
+            side_effect=lambda **kwargs: _stalled_stream()
+        )
+        monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "")
+
+        service = LLMClientService(api_key="AIzaSyA1234567890abcdefghijklmnopqrstuv")
+        service._client = mock_client
+        service.timeout = 0.05
+        service.max_retries = 1
+
+        async def _collect() -> str:
+            chunks: list[str] = []
+            async for chunk in service.generate_content_stream(contents="Hello stalled stream"):
+                chunks.append(chunk)
+            return "".join(chunks)
+
+        result = await asyncio.wait_for(_collect(), timeout=3.0)
+        assert "contingency mode" in result.lower() or "gateway" in result.lower()
+        assert mock_client.aio.models.generate_content_stream.call_count >= 1
 
     def test_to_openai_messages_translates_gemini_roles_and_system(self) -> None:
         """Maps system_instruction and model->assistant while skipping non-text parts."""

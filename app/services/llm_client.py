@@ -657,15 +657,16 @@ class LLMClientService:
             for attempt in range(self.max_retries):
                 try:
                     if hasattr(client, "aio") and hasattr(client.aio, "models"):
-                        stream_res = client.aio.models.generate_content_stream(
-                            model=current_model,
-                            contents=contents,
-                            config=config,
-                        )
-                        stream_obj = await stream_res if inspect.isawaitable(stream_res) else stream_res
-                        async for chunk in stream_obj:
-                            if chunk and hasattr(chunk, "text") and chunk.text:
-                                yield chunk.text
+                        async with asyncio.timeout(self.timeout):
+                            stream_res = client.aio.models.generate_content_stream(
+                                model=current_model,
+                                contents=contents,
+                                config=config,
+                            )
+                            stream_obj = await stream_res if inspect.isawaitable(stream_res) else stream_res
+                            async for chunk in stream_obj:
+                                if chunk and hasattr(chunk, "text") and chunk.text:
+                                    yield chunk.text
                         return
 
                     elif hasattr(client, "models"):

@@ -287,6 +287,25 @@ class TestInternalEndpointContracts:
         response = sync_client.request(method, url)
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
+    @pytest.mark.parametrize(
+        ("method", "url"),
+        [
+            ("POST", WAKE_URL),
+            ("POST", PROCESS_PENDING_URL),
+            ("GET", EMBEDDINGS_STATUS_URL),
+            ("GET", SEARCH_STATS_URL),
+        ],
+    )
+    def test_internal_routes_reject_invalid_secret_with_401(
+        self,
+        sync_client: TestClient,
+        method: str,
+        url: str,
+    ) -> None:
+        same_length_wrong = "X" * len(TEST_INTERNAL_SECRET)
+        response = sync_client.request(method, url, headers={"X-Internal-Secret": same_length_wrong})
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
     def test_internal_embeddings_and_search_stats_shapes(
         self,
         sync_client: TestClient,
