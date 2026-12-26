@@ -31,7 +31,7 @@ This project demonstrates core competencies in **Modern Software Engineering**, 
 
 - 📈 **Natural Language Data Analytics & BI**: Instant querying of business KPIs, conversion funnels, sales trends, inventory health, profit margins, RFM customer segmentation, reviews sentiment, and safe SQL execution gated on Django's native `is_staff` / `is_superuser` flags.
 - 🤖 **Autonomous Multi-Agent Architecture**: Intelligent intent classification engine routing queries dynamically across specialized domain agents (`analytics`, `ecommerce`, `portfolio`).
-- 📖 **Hybrid Knowledge Base Grounding**: Dual-context augmentation combining editable Markdown business policies (`data/ecommerce_business_context.md`) with real-time transactional database queries.
+- 📖 **External-Only Knowledge Base Grounding**: Store policies are fetched from Django (`GET /api/v1/internal/store/policies/`) and portfolio context is fetched from `PORTFOLIO_CONTEXT_URL` with TTL + `ETag` (`If-None-Match` -> `304`) caching and zero hardcoded fallbacks.
 - 🛠️ **11 Internal Function Calling Tools**: 7 analytics tools plus 4 catalog RAG tools, exposed to the model through a real multi-turn Gemini function-calling loop and dispatched against Django internal endpoints.
 - 🧬 **pgvector RAG Retrieval & Ingestion**: Semantic catalog search over embeddings (asymmetric `RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT` pair), with an internal ingestion worker that drains Django's embeddings outbox and a lexical fallback that keeps answering when the vector path is down.
 - 🔐 **Three-Layer Tool Authorization**: Staff-gated routing, per-agent tool schemas, and an independent server-side dispatch allowlist — keeping the raw SQL console structurally unreachable from public chat rather than merely discouraged by a prompt.
@@ -66,8 +66,9 @@ flowchart TD
             AgAnalytics["📊 Analytics Agent<br/>(7 BI Tools, SQL console staff-gated)"]
         end
 
-        subgraph KnowledgeBase["📖 Knowledge Base"]
-            KBDoc["📄 data/ecommerce_business_context.md<br/>(Policies, Shipping, Refunds, FAQs)"]
+        subgraph KnowledgeBase["📖 External Context Cache (TTL + ETag)"]
+            KBDoc["🌐 Store Policies<br/>(Django /api/v1/internal/store/policies/)"]
+            KBPortfolio["🌐 Portfolio Context<br/>(PORTFOLIO_CONTEXT_URL / CDN)"]
         end
 
         LLMService["🧠 LLM Engine (Google GenAI SDK)<br/>• gemini-3.7-flash (Default)<br/>• gemini-3.5-flash-lite / gemini-3.1-pro-preview<br/>• Exponential Backoff & Jitter Interceptor<br/>• Asynchronous SSE Token Streamer"]
@@ -89,8 +90,8 @@ flowchart TD
     Router -->|Intent: ecommerce| AgEcom
     Router -->|Intent: analytics| AgAnalytics
 
-    AgPortfolio -->|RAG Grounding| DjangoMonolith
-    AgEcom -->|Load Markdown Policies| KBDoc
+    AgPortfolio -->|Fetch External Profile (TTL + ETag)| KBPortfolio
+    AgEcom -->|Fetch Store Policies (TTL + ETag)| KBDoc
     AgEcom -->|Semantic + Lexical Catalog Retrieval| DjangoMonolith
     AgAnalytics -->|7 Specialized Internal Endpoints| DjangoMonolith
 
@@ -111,7 +112,7 @@ Two grounding mechanisms run side by side, deliberately:
 1. **Eager grounding** — each agent's `get_context_augmentation()` performs Python-side keyword routing and injects the resulting JSON into the prompt before inference. Always on; this is what produces an answer when no API key is configured.
 2. **Model-driven function calling** — a real multi-turn Gemini tool loop (`BaseAgent.run_tool_loop`) layered on top, active only when the agent declares tools, `ENABLE_TOOL_CALLING` is true, and a live LLM client is available. Bounded by `MAX_TOOL_ITERATIONS`; on the cap it performs one final text-only turn so the user always gets prose. Any failure inside the loop falls back to the plain generation path — the loop can never fail the endpoint. `PortfolioAgent` declares no tools and is therefore unaffected.
 
-**How tool output returns to the model.** The primary path builds typed `types.Part.from_function_response(name=..., response=...)` parts and appends them as a single turn — roughly half the tokens per loop step, and one less free-text channel for a prompt-injection payload to travel through. When `google-genai` is not importable (CI, the test suite, offline tooling), the loop falls back to the dict-shaped `function_response` part **plus** a plain-text mirror of the same payload, wrapped by `_fence_tool_payload` in a nonce-delimited fence that marks the span as data rather than instructions. Which path ran is logged at INFO once per iteration, so it is unambiguous in production. The mandatory `[Catalog Retrieval Health]: status=degraded` disclosure turn is appended identically on both paths.
+**How tool output returns to the model.** The primary path preserves the SDK's `google.genai.types.Content` intact across turns (for Gemini 3.x `thought_signature` compatibility) and appends tool results as a single `types.Content(role="user", parts=sdk_parts)` turn built with `types.Part.from_function_response(name=..., response=...)` — roughly half the tokens per loop step, and one less free-text channel for a prompt-injection payload to travel through. Final model output is also sanitized via `BaseAgent._sanitize_output` to strip any leaked internal markers. When `google-genai` is not importable (CI, the test suite, offline tooling), the loop falls back to the dict-shaped `function_response` part **plus** a plain-text mirror of the same payload, wrapped by `_fence_tool_payload` in a nonce-delimited fence that marks the span as data rather than instructions. Which path ran is logged at INFO once per iteration, so it is unambiguous in production. The mandatory `[Catalog Retrieval Health]: status=degraded` disclosure turn is appended identically on both paths.
 
 ### 📊 Analytics Tools (7) — `AnalyticsAgent`
 
@@ -234,22 +235,16 @@ The GitHub Actions keep-alive workflow calls `/process-pending` on its existing 
 
 ---
 
-## 📖 Hybrid Knowledge Base & RAG Grounding
+## 📖 External Context & RAG Grounding
 
-The `EcommerceAgent` uses a **Hybrid Grounding Architecture**:
-1. **Business Knowledge Base (`data/ecommerce_business_context.md`)**:
-   - Structured markdown document containing company information, shipping & delivery times, refund/cancellation policies (14-day money back guarantee), accepted payment methods (credit cards, bank transfer with 10% discount, crypto), FAQs, and support channels.
-   - Cached in-memory via `KnowledgeBaseService` with timestamp (`mtime`) awareness to reflect live document updates without server reboots.
+The `EcommerceAgent` combines two external, domain-owned sources with zero hardcoded fallbacks:
+1. **External Store Policies (`GET /api/v1/internal/store/policies/`)**:
+   - Served by `ecommerce_Django` (protected with `X-Internal-Secret`) and cached in-memory via `KnowledgeBaseService` using TTL (`ECOMMERCE_POLICIES_CACHE_TTL_SECONDS`) + HTTP `ETag` (`If-None-Match` -> `304 Not Modified`).
+   - If Django is unreachable, `KnowledgeBaseService` returns `None` and the agent apologizes cleanly without fabricating policies.
 2. **Live Database Catalog Grounding**:
    - Real-time queries to Django for live product pricing, currencies, technical descriptions, stock, and customer reviews.
-3. **Hybrid Assembly**:
-   ```
-   === 1. BUSINESS CONTEXT & COMPANY POLICIES (MARKDOWN) ===
-   {markdown_business_context}
-
-   === 2. LIVE DATABASE / CATALOG DATA (DJANGO API) ===
-   {live_catalog_json}
-   ```
+3. **Portfolio Context (`PORTFOLIO_CONTEXT_URL`)**:
+   - `PortfolioAgent` fetches its profile from an independent public HTTPS URL (e.g. GitHub Pages) with TTL (`PORTFOLIO_CONTEXT_CACHE_TTL_SECONDS`) + `ETag` caching — zero coupling to Django and zero hardcoded fallback text.
 4. **Retrieval Health Signal**: when a retrieval degradation is detected, a machine-readable `[Catalog Retrieval Health]` block with `degraded: true` is appended to the context. The system prompt makes disclosure mandatory — the reply must OPEN by telling the user in plain language that there was a technical problem searching the catalog and that results may be incomplete, *before* listing any products. Logging it internally is not sufficient: otherwise the customer makes a purchase decision believing they saw the whole catalog.
 
 The model-driven tool loop is layered **on top of** this eager grounding, not in place of it. Both mechanisms remain active, which is why the gateway still answers usefully with `ENABLE_TOOL_CALLING=false` or with no API key configured.
@@ -366,7 +361,10 @@ cp .env.example .env
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | Google AI Studio / Gemini API Key | `AIzaSyD...` |
 | `DEFAULT_MODEL` | Default LLM model identifier | `gemini-3.7-flash` |
-| `ECOMMERCE_CONTEXT_PATH` | Path to Markdown business context | `data/ecommerce_business_context.md` |
+| `PORTFOLIO_CONTEXT_URL` | Public HTTPS URL for external portfolio context (Markdown/JSON) | `https://waycold.github.io/portfolio-context.md` |
+| `PORTFOLIO_CONTEXT_CACHE_TTL_SECONDS` | TTL in seconds for cached portfolio context | `1800` |
+| `ECOMMERCE_POLICIES_CACHE_TTL_SECONDS` | TTL in seconds for cached store policies from Django | `900` |
+| `ENABLE_MOCK_FALLBACK` | Always `false` by default; prevents synthetic mock data in runtime | `false` |
 | `REDIS_URL` | Redis connection URI | `redis://localhost:6379/0` or `rediss://...` |
 | `INTERNAL_API_SECRET` | Shared secret for inter-service authentication (also guards the embeddings routes) | `your_secure_internal_token` |
 | `DJANGO_BACKEND_URL` | Base URL of transactional Django backend | `http://localhost:8000` |

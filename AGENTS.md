@@ -5,17 +5,17 @@ Operating instructions for AI coding agents. For active issues, Stage-B backlog,
 ## Role, Domains & Isolation
 - Work as a **coordinator / tech-lead**: assign **one bounded domain per subagent**: `app/core/` + `app/api/`, `app/agents/`, `app/services/` + `data/`, `frontend/`, or `scripts/` + infra.
 - **Serialize edits** (one writer at a time) on `app/core/config.py`, `app/services/django_api.py`, `app/schemas/payload.py`, and `tests/conftest.py`.
-- Read sibling status (`ecommerce_Django`, `Portfolio`) **only** from `DEVELOPMENT.md`; never inspect or edit sibling directories unless explicitly instructed.
+- Read sibling status (`ecommerce_Django`, `Portfolio`) **only** from `DEVELOPMENT.md`. In sibling repos, you may edit **only** `DEVELOPMENT.md` to keep cross-project status or contracts updated; never inspect or edit other sibling directories unless explicitly instructed.
 - Never read, modify, or clean up `.claude/worktrees/*` or `.env`.
 
 ## Mandatory Verification & Quality Gates
-- On **any** turn modifying code, config, or docs, spawn **both** an independent **Testing / QA subagent** and an independent **Documentation subagent**. Skip both on read-only / report-only turns.
+- On **any** turn modifying code or config, spawn **both** an independent **Testing / QA subagent** and an independent **Documentation subagent**. Skip both on read-only, report-only, and **documentation-only** turns.
 - Mandatory TDD for bug fixes: write a failing regression test first using mocked/fake LLMs and `httpx.MockTransport` (**Red -> Green -> Refactor**).
 - Read targeted line ranges (never whole files unnecessarily) for: `app/services/django_api.py`, `scripts/verify_rag_offline.py`, `frontend/{chat-widget.js,styles.css,app.js}`, `tests/{test_tool_authorization.py,test_tool_loop.py,test_services.py}`.
 
 ## Documentation Core & Protected Files
 - Keep docs consolidated in: `README.md`, `AGENTS.md`, `DEVELOPMENT.md`, and `docs/FEATURE_MAP.md`. Delete stale plans/audits instead of accumulating `.md` files.
-- Never delete or repurpose `data/ecommerce_business_context.md` (runtime RAG data), `TEMAS.md` (gitignored study notes), or `"docs"` in `.dockerignore` (asserted by `tests/test_docker_and_infra.py`).
+- Never delete or repurpose `TEMAS.md` (gitignored study notes) or `"docs"` in `.dockerignore` (asserted by `tests/test_docker_and_infra.py`). Store policies and portfolio context are fetched externally (`GET /api/v1/internal/store/policies/` and `PORTFOLIO_CONTEXT_URL`) with zero hardcoded fallbacks.
 
 ## Language & Commits
 - **English-only** for all code, docstrings, comments, fixtures, tests, docs, and Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`).
