@@ -422,7 +422,7 @@ def _classify_inventory_status(stock: int) -> str:
 class DjangoAPIService:
     """Async HTTP client for interacting with the core transactional Django backend.
 
-    Secured via the X-Internal-Secret header. Provides methods for portfolio data,
+    Secured via the X-Internal-Secret header. Provides methods for store policies,
     product catalog (RAG & Semantic Search), analytics, inventory health, margins,
     funnel metrics, reviews, customer RFM insights, and read-only Safe SQL sandbox.
     """
@@ -487,53 +487,83 @@ class DjangoAPIService:
         return self._client
 
     # ==============================================================================
-    # Core Portfolio & Legacy Endpoints
+    # Store Policies Endpoint (External Context for EcommerceAgent)
     # ==============================================================================
 
-    async def get_portfolio_data(self) -> dict[str, Any]:
-        """Fetches developer CV, skills, and projects data from Django monolith."""
+    async def get_store_policies(self, etag: Optional[str] = None) -> dict[str, Any]:
+        """Fetches store business policies from Django with optional ETag revalidation.
+
+        Endpoint: GET /api/v1/internal/store/policies/
+
+        Never falls back to hardcoded policy text: on failure returns a structured error
+        so `EcommerceAgent` apologizes cleanly instead of serving stale policies.
+
+        Args:
+            etag: Optional ETag from a previous response, sent via `If-None-Match`.
+
+        Returns:
+            - `{"status": "not_modified"}` on HTTP 304.
+            - `{"status": "success", "content": str, "etag": Optional[str], "updated_at": Optional[str]}` on HTTP 200.
+            - `{"status": "error", "error": str}` on failure.
+        """
+        headers: dict[str, str] = {}
+        if etag:
+            headers["If-None-Match"] = etag
+
         try:
             client = await self.get_client()
-            response = await client.get("/api/internal/portfolio/")
-            if response.status_code == 200:
-                return response.json()
-        except Exception as exc:
-            logger.warning("Failed to fetch portfolio data from Django: %s. Using default profile.", exc)
+            response = await client.get(
+                "/api/v1/internal/store/policies/",
+                headers=headers,
+                timeout=settings.CONTEXT_FETCH_TIMEOUT_SECONDS,
+            )
 
-        return {
-            "name": "Facundo / Fullstack & AI Engineer",
-            "title": "Senior Software & AI Engineer",
-            "bio": "Specialist in distributed backend architectures with Python, FastAPI, Django, and LLM orchestration.",
-            "skills": [
-                "Python (FastAPI, Django, Asyncio, Pydantic)",
-                "AI & LLMs (Google GenAI, Gemini, RAG, Multi-Agent Systems, Function Calling)",
-                "Frontend (React, TypeScript, Next.js, TailwindCSS)",
-                "Databases & Cache (PostgreSQL, Redis, Vector Databases)",
-                "DevOps & Cloud (Docker, Kubernetes, CI/CD, Render, AWS, GCP)",
-            ],
-            "projects": [
-                {
-                    "title": "Chatbot Engine Gateway",
-                    "description": "High-performance AI microservice with FastAPI, Google GenAI SDK, Server-Sent Events, and Redis.",
-                    "technologies": ["FastAPI", "Python 3.11", "Google GenAI", "Redis", "SSE"],
-                },
-                {
-                    "title": "E-Commerce Core Monolith",
-                    "description": "E-commerce platform with Django REST Framework backend and payment gateways.",
-                    "technologies": ["Django", "PostgreSQL", "Celery", "Redis"],
-                },
-                {
-                    "title": "Real-time Business Analytics Dashboard",
-                    "description": "Analytics and KPI engine with real-time aggregation and natural language query support.",
-                    "technologies": ["FastAPI", "Pandas", "PostgreSQL", "React"],
-                },
-            ],
-            "contact": {
-                "email": "contact@example.com",
-                "github": "https://github.com",
-                "linkedin": "https://linkedin.com",
-            },
-        }
+            if response.status_code == 304:
+                return {"status": "not_modified"}
+
+            if response.status_code == 200:
+                response_etag = response.headers.get("etag")
+                content_type = (response.headers.get("content-type") or "").lower()
+                if "application/json" in content_type or response.text.lstrip().startswith("{"):
+                    try:
+                        payload = response.json()
+                    except (ValueError, TypeError):
+                        payload = None
+                    if isinstance(payload, dict):
+                        if "content" in payload:
+                            content = str(payload.get("content") or "").strip()
+                            if not content:
+                                return {
+                                    "status": "error",
+                                    "error": "Store policies endpoint returned empty content.",
+                                }
+                            return {
+                                "status": "success",
+                                "content": content,
+                                "etag": response_etag or payload.get("etag"),
+                                "updated_at": payload.get("updated_at"),
+                            }
+
+                plain_text = response.text.strip()
+                if plain_text:
+                    return {
+                        "status": "success",
+                        "content": plain_text,
+                        "etag": response_etag,
+                        "updated_at": None,
+                    }
+                return {"status": "error", "error": "Store policies endpoint returned empty content."}
+
+            return {
+                "status": "error",
+                "error": f"Store policies service returned HTTP {response.status_code}.",
+            }
+        except Exception as exc:
+            logger.warning("Failed to fetch store policies from Django: %s", exc)
+            return {
+                "status": "error",
+                "error": f"Store policies service unreachable: {exc}",
+            }
 
     def _catalog_items(self) -> list[dict[str, Any]]:
         """Returns every product of the shared fixture in the canonical item shape.
@@ -1746,6 +1776,68 @@ class DjangoAPIService:
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/semantic-search/ (lexical): %s", exc)
+
+        # Fallback to live Django REST catalog search when the pgvector/semantic-search
+        # endpoint is not yet deployed or returns an error. Runs against real Django
+        # regardless of ENABLE_MOCK_FALLBACK so production queries still get live items.
+        rest_params: dict[str, Any] = {"limit": max(top_k * 2, 20)}
+        if query:
+            rest_params["q"] = query
+        if category:
+            rest_params["category"] = category
+
+        for endpoint in ["/api/v1/internal/catalog/search/", "/api/products/"]:
+            try:
+                client = await self.get_client()
+                rest_response = await client.get(endpoint, params=rest_params)
+                if rest_response.status_code == 200:
+                    raw_data = rest_response.json()
+                    raw_items: list[Any] = []
+                    if isinstance(raw_data, dict):
+                        raw_items = raw_data.get("items") or raw_data.get("results") or []
+                    elif isinstance(raw_data, list):
+                        raw_items = raw_data
+
+                    shaped_items = [
+                        _shape_catalog_item(item) for item in raw_items if isinstance(item, dict)
+                    ]
+                    filtered_items: list[dict[str, Any]] = []
+                    for item in shaped_items:
+                        price = item.get("price")
+                        if min_price is not None and (price is None or float(price) < min_price):
+                            continue
+                        if max_price is not None and (price is None or float(price) > max_price):
+                            continue
+                        if brand and brand.lower() not in str(item.get("brand") or "").lower():
+                            continue
+                        if in_stock_only and int(item.get("stock") or 0) <= 0:
+                            continue
+                        filtered_items.append(item)
+
+                    final_items = [
+                        _shape_catalog_item(item, match_score=max(round(0.95 - (idx * 0.05), 4), 0.5))
+                        for idx, item in enumerate(filtered_items[:top_k])
+                    ]
+                    return {
+                        "status": "success",
+                        "query": query,
+                        "top_k": top_k,
+                        "count": len(final_items),
+                        "items": final_items,
+                        "filters_applied": {
+                            "min_price": min_price,
+                            "max_price": max_price,
+                            "category": category,
+                            "brand": brand,
+                            "in_stock_only": in_stock_only,
+                        },
+                        "engine": "lexical",
+                        "source": f"Django Catalog Search API ({endpoint})",
+                    }
+                last_error = f"HTTP {rest_response.status_code}: {rest_response.text}"
+            except Exception as exc:
+                last_error = str(exc)
+                logger.debug("Catalog lexical fallback endpoint '%s' error: %s", endpoint, exc)
 
         if not settings.ENABLE_MOCK_FALLBACK:
             return {

@@ -8,9 +8,10 @@ into the assertions, and pass every field the validator inspects explicitly so t
 ambient test-environment variables pinned in `tests/conftest.py` cannot leak in either.
 """
 from typing import Any
+
 import pytest
-from pydantic import ValidationError
 from app.core.config import Settings
+from pydantic import ValidationError
 
 
 def _production_kwargs(**overrides: Any) -> dict[str, Any]:
@@ -163,13 +164,15 @@ class TestConfigParsersAndDefaults:
         assert Settings.clean_gemini_api_key("") == "AIza-from-google-env"
 
     def test_default_enable_mock_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """ENABLE_MOCK_FALLBACK must default to False in every environment so hardcoded
+        mock data never leaks into runtime responses unless explicitly enabled."""
         monkeypatch.delenv("ENABLE_MOCK_FALLBACK", raising=False)
 
         prod = Settings(_env_file=None, **_production_kwargs())
         assert prod.ENABLE_MOCK_FALLBACK is False
 
         dev = Settings(_env_file=None, **_production_kwargs(ENVIRONMENT="development"))
-        assert dev.ENABLE_MOCK_FALLBACK is True
+        assert dev.ENABLE_MOCK_FALLBACK is False
 
-        prod_override = Settings(_env_file=None, **_production_kwargs(ENABLE_MOCK_FALLBACK=True))
-        assert prod_override.ENABLE_MOCK_FALLBACK is True
+        explicit_override = Settings(_env_file=None, **_production_kwargs(ENABLE_MOCK_FALLBACK=True))
+        assert explicit_override.ENABLE_MOCK_FALLBACK is True

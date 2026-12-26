@@ -1,134 +1,239 @@
-"""Knowledge Base service for loading, caching and managing Markdown business context."""
-import asyncio
+"""External Knowledge Base service for fetching and caching remote static context.
+
+Fetches near-static text from external domain owners using TTL + ETag (`If-None-Match`)
+caching so chat turns never pay a network round trip on every message while keeping each
+project as the single source of truth for its own domain:
+
+- **Store policies (`EcommerceAgent`)**: fetched from Django
+  `GET /api/v1/internal/store/policies/` via `DjangoAPIService` (authenticated with
+  `X-Internal-Secret`).
+- **Portfolio context (`PortfolioAgent`)**: fetched from the public HTTPS URL configured
+  in `settings.PORTFOLIO_CONTEXT_URL` using an independent `httpx.AsyncClient` (zero
+  coupling to Django).
+
+Zero hardcoded fallbacks: if an upstream source is unconfigured, unreachable, or returns
+an error, both methods return `None` so the calling agent can apologize cleanly instead
+of serving stale or fabricated data.
+"""
+from __future__ import annotations
+
+import json
 import logging
-from pathlib import Path
 import time
-from typing import Any, Optional
+from typing import Any
+
+import httpx
+
 from app.core.config import settings
+from app.services.django_api import DjangoAPIService, get_django_api_service
 
 logger = logging.getLogger("ai_gateway.knowledge_base")
 
-# NOTE: this fallback is a condensed MIRROR of the canonical, "live" policy document
-# at `data/ecommerce_business_context.md` (path from `settings.ECOMMERCE_CONTEXT_PATH`).
-# It fires only when that file is missing/unreadable (see `load_markdown_file` below),
-# so it must never invent a different business reality of its own -- doing so once
-# already caused a real drift (a fabricated "digital delivery, 14-day refund" story
-# that contradicted the real physical-shipping, all-sales-final policy). Any edit to
-# the shipping figures or the refund stance in the real .md file must be mirrored here
-# too; `tests/test_knowledge_base.py` cross-checks both sources on the load-bearing
-# facts specifically so a future one-sided edit fails a test instead of drifting again.
-DEFAULT_ECOMMERCE_FALLBACK_CONTEXT = """# Business Information and Policies (Fallback)
-
-- **Store Name:** AI Solutions & E-Commerce Store
-- **Products:** Cloud Services, FastAPI and Microservices Courses, LLM Modules, and Architecture Consulting.
-- **Shipping & Delivery:** Physical shipping with flat rates: $500 domestic, $2,500 international. Dispatch in 24-48 business hours; domestic transit 3-7 business days, international 10-20 business days.
-- **Cancellations, Returns & Refunds:** All sales are final. We do not accept returns, exchanges, order cancellations, or refund requests once an order is placed.
-- **Payment Methods:** Credit/debit cards, bank wire/transfer, and cash/cash on delivery (COD).
-- **Support:** This virtual assistant is the sole and primary support channel; there is no live human support desk.
-"""
-
 
 class KnowledgeBaseService:
-    """Asynchronous service for loading, caching, and managing Markdown-based business context.
+    """Asynchronous service for fetching and caching external Markdown/JSON context.
 
-    Features timestamp-aware in-memory caching to avoid redundant disk I/O while automatically
-    reflecting edits made to the .md files without restarting the server.
+    Uses per-source TTL caching with HTTP ETag (`If-None-Match` -> `304 Not Modified`)
+    revalidation. Never falls back to hardcoded text when upstream sources fail.
     """
 
-    def __init__(self, default_ecommerce_path: Optional[str] = None) -> None:
-        self.ecommerce_path = default_ecommerce_path or settings.ECOMMERCE_CONTEXT_PATH
-        # Cache structure: {file_path_str: {"content": str, "mtime": float, "last_checked": float}}
+    def __init__(
+        self,
+        *,
+        portfolio_url: str | None = None,
+        django_service: DjangoAPIService | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        ecommerce_ttl_seconds: float | None = None,
+        portfolio_ttl_seconds: float | None = None,
+        timeout_seconds: float | None = None,
+    ) -> None:
+        self._portfolio_url_override = portfolio_url
+        self._django_service = django_service
+        self._external_http_client = http_client
+        self._owned_http_client: httpx.AsyncClient | None = None
+        self._ecommerce_ttl_override = ecommerce_ttl_seconds
+        self._portfolio_ttl_override = portfolio_ttl_seconds
+        self._timeout_override = timeout_seconds
+        # Cache structure: {cache_key: {"content": str, "etag": Optional[str], "fetched_at": float}}
         self._cache: dict[str, dict[str, Any]] = {}
-        self._cache_ttl_seconds: float = 10.0  # Check mtime at most every 10s
 
-    def _resolve_path(self, target_path_str: str) -> Path:
-        """Resolves target path trying relative to cwd, project root, and /app."""
-        p = Path(target_path_str)
-        if p.is_file():
-            return p.resolve()
+    @property
+    def portfolio_url(self) -> str:
+        """Returns the configured external URL for portfolio context."""
+        raw = (
+            self._portfolio_url_override
+            if self._portfolio_url_override is not None
+            else settings.PORTFOLIO_CONTEXT_URL
+        )
+        return str(raw or "").strip()
 
-        if not p.is_absolute():
-            # 1. Check relative to current working directory
-            cwd_candidate = (Path.cwd() / target_path_str).resolve()
-            if cwd_candidate.is_file():
-                return cwd_candidate
+    @property
+    def ecommerce_ttl_seconds(self) -> float:
+        """Returns the cache TTL in seconds for store policies."""
+        if self._ecommerce_ttl_override is not None:
+            return float(self._ecommerce_ttl_override)
+        return float(settings.ECOMMERCE_POLICIES_CACHE_TTL_SECONDS)
 
-            # 2. Check relative to repository root (parent of app directory)
-            repo_root = Path(__file__).resolve().parent.parent.parent
-            repo_candidate = (repo_root / target_path_str).resolve()
-            if repo_candidate.is_file():
-                return repo_candidate
+    @property
+    def portfolio_ttl_seconds(self) -> float:
+        """Returns the cache TTL in seconds for portfolio context."""
+        if self._portfolio_ttl_override is not None:
+            return float(self._portfolio_ttl_override)
+        return float(settings.PORTFOLIO_CONTEXT_CACHE_TTL_SECONDS)
 
-            # 3. Check inside Docker container working directory /app
-            docker_candidate = Path("/app") / target_path_str
-            if docker_candidate.is_file():
-                return docker_candidate.resolve()
+    @property
+    def timeout_seconds(self) -> float:
+        """Returns the HTTP timeout in seconds for external context fetches."""
+        if self._timeout_override is not None:
+            return float(self._timeout_override)
+        return float(settings.CONTEXT_FETCH_TIMEOUT_SECONDS)
 
-        return p
+    def _get_django_service(self) -> DjangoAPIService:
+        """Returns the injected or singleton DjangoAPIService."""
+        return self._django_service or get_django_api_service()
 
-    def _sync_read_file(self, target_path_str: str) -> tuple[Optional[str], float, Path]:
-        """Synchronous helper executed in threadpool to read file and mtime."""
-        resolved_path = self._resolve_path(target_path_str)
-        if not resolved_path.is_file():
-            return None, 0.0, resolved_path
-        try:
-            mtime = resolved_path.stat().st_mtime
-            content = resolved_path.read_text(encoding="utf-8").strip()
-            return content, mtime, resolved_path
-        except Exception as exc:
-            logger.warning("Error reading knowledge file at %s: %s", resolved_path, exc)
-            return None, 0.0, resolved_path
+    def _get_http_client(self) -> httpx.AsyncClient:
+        """Returns the injected or lazily created standalone httpx.AsyncClient."""
+        if self._external_http_client is not None:
+            return self._external_http_client
+        if self._owned_http_client is None or self._owned_http_client.is_closed:
+            self._owned_http_client = httpx.AsyncClient(
+                timeout=self.timeout_seconds,
+                follow_redirects=True,
+            )
+        return self._owned_http_client
 
-    async def load_markdown_file(self, file_path: Optional[str] = None) -> str:
-        """Asynchronously loads a Markdown file with mtime-aware in-memory caching.
+    async def close(self) -> None:
+        """Closes the internally owned HTTP client if one was created."""
+        if self._owned_http_client is not None and not self._owned_http_client.is_closed:
+            await self._owned_http_client.aclose()
+            self._owned_http_client = None
 
-        Args:
-            file_path: Relative or absolute path to the Markdown file.
+    @staticmethod
+    def _extract_remote_content(response: httpx.Response) -> str | None:
+        """Extracts plain text or JSON content from a 200 OK HTTP response."""
+        content_type = (response.headers.get("content-type") or "").lower()
+        text = response.text.strip()
+        if not text:
+            return None
+
+        if "application/json" in content_type or text.startswith("{"):
+            try:
+                parsed = response.json()
+                if isinstance(parsed, dict):
+                    if "content" in parsed:
+                        raw_content = parsed.get("content")
+                        if isinstance(raw_content, str) and raw_content.strip():
+                            return raw_content.strip()
+                        return None
+                    return json.dumps(parsed, ensure_ascii=False, indent=2)
+                return json.dumps(parsed, ensure_ascii=False, indent=2)
+            except (ValueError, TypeError):
+                return text
+
+        return text
+
+    async def get_ecommerce_context(self) -> str | None:
+        """Fetches e-commerce store policies from Django with TTL + ETag caching.
 
         Returns:
-            The file content as string, or fallback context if file is missing/empty.
+            The policy text on success (or fresh cache hit), or `None` when Django is
+            unreachable or returns an error. Never returns hardcoded fallback text.
         """
-        target_path_str = file_path or self.ecommerce_path
+        cache_key = "ecommerce_policies"
         now = time.time()
-        cached = self._cache.get(target_path_str)
+        cached = self._cache.get(cache_key)
 
-        # Check if cache is still fresh within TTL window
-        if cached and (now - cached.get("last_checked", 0.0)) < self._cache_ttl_seconds:
+        if cached and (now - cached["fetched_at"]) < self.ecommerce_ttl_seconds:
             return str(cached["content"])
 
-        # Run non-blocking file read in threadpool
-        content, mtime, resolved_path = await asyncio.to_thread(self._sync_read_file, target_path_str)
+        cached_etag = cached.get("etag") if cached else None
+        result = await self._get_django_service().get_store_policies(etag=cached_etag)
 
-        if content:
-            self._cache[target_path_str] = {
-                "content": content,
-                "mtime": mtime,
-                "last_checked": now,
-            }
-            logger.info("Loaded knowledge base from '%s' (%d bytes)", resolved_path, len(content))
-            return content
-
-        # If cached version exists but disk read failed momentarily, return cached
-        if cached:
+        status_val = result.get("status") if isinstance(result, dict) else None
+        if status_val == "not_modified" and cached:
+            cached["fetched_at"] = now
+            logger.debug("Store policies unchanged (304 Not Modified); refreshed cache TTL.")
             return str(cached["content"])
+
+        if status_val == "success":
+            content = str(result.get("content") or "").strip()
+            if content:
+                self._cache[cache_key] = {
+                    "content": content,
+                    "etag": result.get("etag"),
+                    "fetched_at": now,
+                }
+                logger.info("Fetched store policies from Django (%d bytes).", len(content))
+                return content
 
         logger.warning(
-            "Knowledge base file not found or empty at '%s' (resolved as '%s'). Using built-in fallback.",
-            target_path_str, resolved_path
+            "Store policies unavailable from Django (%s); returning None without hardcoded fallback.",
+            result.get("error") if isinstance(result, dict) else "invalid response",
         )
-        return DEFAULT_ECOMMERCE_FALLBACK_CONTEXT
+        return None
 
-    async def get_ecommerce_context(self) -> str:
-        """Retrieves the business context Markdown for the EcommerceAgent."""
-        return await self.load_markdown_file(self.ecommerce_path)
+    async def get_portfolio_context(self) -> str | None:
+        """Fetches portfolio context from `PORTFOLIO_CONTEXT_URL` with TTL + ETag caching.
+
+        Completely independent of Django. Returns `None` if `PORTFOLIO_CONTEXT_URL` is
+        not configured or the remote request fails. Never returns hardcoded fallback text.
+        """
+        url = self.portfolio_url
+        if not url:
+            logger.warning("PORTFOLIO_CONTEXT_URL is not configured; returning None.")
+            return None
+
+        cache_key = f"portfolio:{url}"
+        now = time.time()
+        cached = self._cache.get(cache_key)
+
+        if cached and (now - cached["fetched_at"]) < self.portfolio_ttl_seconds:
+            return str(cached["content"])
+
+        headers: dict[str, str] = {}
+        if cached and cached.get("etag"):
+            headers["If-None-Match"] = str(cached["etag"])
+
+        try:
+            client = self._get_http_client()
+            response = await client.get(url, headers=headers, timeout=self.timeout_seconds)
+
+            if response.status_code == 304 and cached:
+                cached["fetched_at"] = now
+                logger.debug("Portfolio context unchanged (304 Not Modified); refreshed cache TTL.")
+                return str(cached["content"])
+
+            if response.status_code == 200:
+                content = self._extract_remote_content(response)
+                if content:
+                    self._cache[cache_key] = {
+                        "content": content,
+                        "etag": response.headers.get("etag"),
+                        "fetched_at": now,
+                    }
+                    logger.info("Fetched portfolio context from '%s' (%d bytes).", url, len(content))
+                    return content
+                logger.warning("Portfolio context at '%s' returned an empty body.", url)
+                return None
+
+            logger.warning(
+                "Failed to fetch portfolio context from '%s': HTTP %s.",
+                url,
+                response.status_code,
+            )
+            return None
+        except Exception as exc:
+            logger.warning("Error fetching portfolio context from '%s': %s", url, exc)
+            return None
 
     def clear_cache(self) -> None:
-        """Clears all cached knowledge base files."""
+        """Clears all cached external context entries."""
         self._cache.clear()
 
 
 # Global singleton instance
-_knowledge_base_service: Optional[KnowledgeBaseService] = None
+_knowledge_base_service: KnowledgeBaseService | None = None
 
 
 def get_knowledge_base_service() -> KnowledgeBaseService:

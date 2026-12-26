@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.schemas.payload import HealthResponse
 from app.services.django_api import get_django_api_service
+from app.services.knowledge_base import get_knowledge_base_service
 from app.services.llm_client import get_llm_service
 from app.services.memory import get_memory_service
 
@@ -50,6 +51,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Initiating graceful shutdown...")
     await memory_service.close()
     await django_service.close()
+    await get_knowledge_base_service().close()
     logger.info("All Gateway connections closed cleanly.")
 
 

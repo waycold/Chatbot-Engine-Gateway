@@ -1,6 +1,7 @@
-from functools import lru_cache
 import json
+from functools import lru_cache
 from typing import Any
+
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -146,10 +147,26 @@ class Settings(BaseSettings):
         description="Timeout in seconds for the OpenRouter fallback HTTP request",
     )
 
-    # --- Knowledge Base & Business Context ---
-    ECOMMERCE_CONTEXT_PATH: str = Field(
-        default="data/ecommerce_business_context.md",
-        description="Path to Markdown business context file",
+    # --- External Context (Portfolio & Store Policies) ---
+    PORTFOLIO_CONTEXT_URL: str = Field(
+        default="",
+        description=(
+            "Public HTTPS URL of the external portfolio context Markdown/JSON file "
+            "(e.g. hosted on GitHub Pages). Empty disables portfolio context fetching "
+            "and causes PortfolioAgent to apologize cleanly."
+        ),
+    )
+    PORTFOLIO_CONTEXT_CACHE_TTL_SECONDS: float = Field(
+        default=1800.0,
+        description="TTL in seconds for caching external portfolio context (default 30 min)",
+    )
+    ECOMMERCE_POLICIES_CACHE_TTL_SECONDS: float = Field(
+        default=900.0,
+        description="TTL in seconds for caching store policies fetched from Django (default 15 min)",
+    )
+    CONTEXT_FETCH_TIMEOUT_SECONDS: float = Field(
+        default=5.0,
+        description="HTTP timeout in seconds when fetching external static context",
     )
 
     # --- Distributed Cache & Agent State Memory ---
@@ -178,11 +195,10 @@ class Settings(BaseSettings):
     ENABLE_MOCK_FALLBACK: bool = Field(
         default=False,
         description=(
-            "When False, backend service errors return structured error responses instead of "
-            "synthetic mock data. The bare Field default above only applies when no "
-            "environment-conditional default could be computed (see "
-            "`_default_enable_mock_fallback` below); an explicit value from any source "
-            "(process env, .env file, constructor kwarg) always wins over both."
+            "Always defaults to False in every environment so hardcoded/mock data never "
+            "silently leaks into runtime responses. On upstream failure, services return "
+            "structured errors and agents apologize cleanly. Only set True explicitly in "
+            "offline test harnesses."
         ),
     )
 
@@ -224,31 +240,6 @@ class Settings(BaseSettings):
         ),
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def _default_enable_mock_fallback(cls, data: Any) -> Any:
-        """Environment-conditional default for ENABLE_MOCK_FALLBACK (defense in depth).
-
-        Fills in a safe default ONLY when ENABLE_MOCK_FALLBACK was not explicitly
-        supplied by any source (process env, .env file, or constructor kwarg) --
-        pydantic-settings has already merged every source into `data` by the time a
-        "before" model validator runs, so an explicit value of any kind (including an
-        explicit false) is present in `data` and is left untouched here.
-
-        When ENVIRONMENT is "production", the effective default stays False so
-        synthetic/mock data can never silently leak into a live response even if a
-        stripped-down production env is missing this var entirely. For any other
-        ENVIRONMENT value (development, staging, test, or unset -- which falls back to
-        the ENVIRONMENT field's own "development" default), the effective default is
-        True so a minimal local/dev env still degrades gracefully when the Django
-        backend is unreachable. Uses the same exact-match casing convention as the
-        existing `ENVIRONMENT == "development"` check in app/services/django_api.py.
-        """
-        if isinstance(data, dict) and "ENABLE_MOCK_FALLBACK" not in data:
-            environment = data.get("ENVIRONMENT", cls.model_fields["ENVIRONMENT"].default)
-            data["ENABLE_MOCK_FALLBACK"] = str(environment) != "production"
-        return data
-
     @model_validator(mode="after")
     def _validate_production_readiness(self) -> "Settings":
         """Fails fast at startup when ENVIRONMENT=="production" but critical config was
@@ -257,9 +248,7 @@ class Settings(BaseSettings):
         first real request.
 
         Runs AFTER field validation (so `GEMINI_API_KEY`'s alternate-env-var fallback
-        and `BACKEND_CORS_ORIGINS`'s parsing have already applied) and composes
-        cleanly with `_default_enable_mock_fallback` above, a separate "before"
-        validator on this same class.
+        and `BACKEND_CORS_ORIGINS`'s parsing have already applied).
 
         Only a literal `ENVIRONMENT == "production"` triggers this -- the same
         exact-match casing convention `app/services/django_api.py` already uses for

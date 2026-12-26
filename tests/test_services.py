@@ -837,59 +837,87 @@ class TestRedisMemoryService:
 # ==============================================================================
 
 class TestKnowledgeBaseService:
-    """Test suite for Markdown Knowledge Base loading, caching, and fallback."""
+    """Test suite for external Knowledge Base fetching, caching, and no-fallback behavior."""
 
     def test_knowledge_base_default_init(self) -> None:
         """Verifies KnowledgeBaseService initialization with default configuration."""
         service = KnowledgeBaseService()
-        assert service.ecommerce_path == "data/ecommerce_business_context.md"
         assert len(service._cache) == 0
 
     def test_knowledge_base_custom_init(self) -> None:
-        """Verifies KnowledgeBaseService initialization with custom path."""
-        service = KnowledgeBaseService(default_ecommerce_path="custom/path/context.md")
-        assert service.ecommerce_path == "custom/path/context.md"
+        """Verifies KnowledgeBaseService initialization with custom portfolio URL."""
+        service = KnowledgeBaseService(portfolio_url="https://example.com/portfolio-context.md")
+        assert service.portfolio_url == "https://example.com/portfolio-context.md"
 
     @pytest.mark.asyncio
-    async def test_knowledge_base_load_existing_markdown_file(self) -> None:
-        """Verifies loading official business context Markdown file from disk."""
-        service = KnowledgeBaseService(default_ecommerce_path="data/ecommerce_business_context.md")
+    async def test_knowledge_base_fetches_store_policies_from_django(self) -> None:
+        """Verifies fetching store policies from Django internal endpoint."""
+        def _handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={"content": "# Store Policies\nShipping & Payment info.", "etag": '"v1"'},
+                headers={"ETag": '"v1"'},
+            )
+
+        django = DjangoAPIService(base_url="http://test-django:8000", internal_secret="test-secret")
+        django._client = httpx.AsyncClient(
+            base_url="http://test-django:8000",
+            headers=django._headers,
+            transport=httpx.MockTransport(_handler),
+        )
+        service = KnowledgeBaseService(django_service=django)
         content = await service.get_ecommerce_context()
 
-        assert content is not None
-        assert len(content) > 100
-        assert "POLICIES" in content.upper() or "POLÍTICAS" in content.upper()
-        assert "SHIPPING" in content.upper() or "ENVÍOS" in content.upper()
-        assert "PAYMENT" in content.upper() or "PAGO" in content.upper()
+        assert content == "# Store Policies\nShipping & Payment info."
+        await django.close()
 
     @pytest.mark.asyncio
     async def test_knowledge_base_caching_and_ttl(self) -> None:
-        """Verifies that loaded Markdown content is cached in-memory."""
-        service = KnowledgeBaseService(default_ecommerce_path="data/ecommerce_business_context.md")
+        """Verifies that fetched policies are cached in-memory and cleared cleanly."""
+        calls = 0
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(200, json={"content": "Cached policies"}, headers={"ETag": '"e1"'})
+
+        django = DjangoAPIService(base_url="http://test-django:8000", internal_secret="test-secret")
+        django._client = httpx.AsyncClient(
+            base_url="http://test-django:8000",
+            headers=django._headers,
+            transport=httpx.MockTransport(_handler),
+        )
+        service = KnowledgeBaseService(django_service=django, ecommerce_ttl_seconds=60.0)
         service.clear_cache()
         assert len(service._cache) == 0
 
         content1 = await service.get_ecommerce_context()
         assert len(service._cache) == 1
-        assert "data/ecommerce_business_context.md" in service._cache
+        assert "ecommerce_policies" in service._cache
 
         content2 = await service.get_ecommerce_context()
         assert content1 == content2
+        assert calls == 1
 
         service.clear_cache()
         assert len(service._cache) == 0
+        await django.close()
 
     @pytest.mark.asyncio
-    async def test_knowledge_base_fallback_when_file_not_found(self) -> None:
-        """Verifies that missing Markdown file safely returns default fallback context."""
-        service = KnowledgeBaseService(default_ecommerce_path="data/non_existent_file_9999.md")
-        content = await service.get_ecommerce_context()
+    async def test_knowledge_base_returns_none_when_django_unreachable(self) -> None:
+        """Verifies that unreachable Django returns None with zero hardcoded fallback."""
+        def _handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("unreachable")
 
-        assert content is not None
-        assert "Business Information and Policies (Fallback)" in content
-        assert "All sales are final" in content
-        assert "$500" in content and "$2,500" in content
-        assert "Payment Methods:" in content
+        django = DjangoAPIService(base_url="http://test-django:8000", internal_secret="test-secret")
+        django._client = httpx.AsyncClient(
+            base_url="http://test-django:8000",
+            headers=django._headers,
+            transport=httpx.MockTransport(_handler),
+        )
+        service = KnowledgeBaseService(django_service=django)
+        assert await service.get_ecommerce_context() is None
+        await django.close()
 
     def test_get_knowledge_base_service_singleton(self) -> None:
         """Verifies singleton getter returns consistent instance."""
@@ -1047,13 +1075,14 @@ class TestMockFallbackToggle:
         # Check system prompt
         req = ChatRequest(agent_id="ecommerce", session_id="s2", message="Quisiera el producto SuperZapatos")
         prompt = await agent.get_system_instruction(req)
-        assert "4. CATALOG EMPTY & ANTI-FABRICATION" in prompt
-        assert "Never fabricate products" in prompt
+        assert "4. CATALOG & POLICIES UNAVAILABLE — ANTI-FABRICATION" in prompt
+        assert "NEVER fabricate products" in prompt
 
         # Check context augmentation does not inject synthetic products
         context = await agent.get_context_augmentation(req)
         assert context is not None
         assert "No products currently available matching the inquiry." in context
+        assert "[Business Policies Status]: unavailable" in context
 
 
 # ==============================================================================
