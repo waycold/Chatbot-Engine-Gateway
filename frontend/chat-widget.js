@@ -1588,6 +1588,8 @@
           const decoder = new TextDecoder('utf-8');
           let accumulatedText = '';
           let buffer = '';
+          let currentEvent = null;
+          let streamDone = false;
 
           while (true) {
             const { done, value } = await reader.read();
@@ -1598,29 +1600,59 @@
             buffer = lines.pop(); // keep last incomplete line
 
             for (const line of lines) {
-              const trimmed = line.trim();
-              if (!trimmed || trimmed.startsWith(':')) continue; // comments or keepalives
+              const trimmed = line.replace(/\r$/, '').trim();
+              if (!trimmed) {
+                currentEvent = null;
+                continue;
+              }
+              if (trimmed.startsWith(':') || trimmed.startsWith('id:') || trimmed.startsWith('retry:')) {
+                continue;
+              }
+              if (trimmed.startsWith('event:')) {
+                currentEvent = trimmed.slice(6).trim();
+                continue;
+              }
+              if (!trimmed.startsWith('data:')) {
+                continue;
+              }
 
-              if (trimmed.startsWith('data:')) {
-                const dataStr = trimmed.slice(5).trim();
-                if (dataStr === '[DONE]') break;
+              const dataStr = trimmed.slice(5).trim();
+              if (dataStr === '[DONE]') {
+                streamDone = true;
+                break;
+              }
+              if (currentEvent === 'tool_start' || currentEvent === 'tool_end') {
+                continue;
+              }
 
-                try {
-                  const parsed = JSON.parse(dataStr);
-                  const chunk = parsed.token || parsed.message || parsed.content || '';
-                  accumulatedText += chunk;
-                } catch {
-                  // Plain string data chunk
-                  accumulatedText += dataStr;
+              let parsed;
+              let isJson = true;
+              try {
+                parsed = JSON.parse(dataStr);
+              } catch {
+                isJson = false;
+              }
+
+              if (isJson) {
+                if (currentEvent === 'error' || (parsed && parsed.error)) {
+                  throw new Error((parsed && parsed.error) || 'Streaming error');
                 }
+                const chunk = (parsed && (parsed.token || parsed.message || parsed.content)) || '';
+                accumulatedText += chunk;
               } else {
-                accumulatedText += line;
+                if (currentEvent === 'error') {
+                  throw new Error(dataStr || 'Streaming error');
+                }
+                // Plain string data chunk
+                accumulatedText += dataStr;
               }
 
               assistantMsg.content = accumulatedText;
               bubble.innerHTML = MarkdownRenderer.render(accumulatedText) + '<span class="cursor-caret"></span>';
               this._scrollToBottom();
             }
+
+            if (streamDone) break;
           }
 
           // Clean final render without cursor
