@@ -154,11 +154,13 @@
         <h2>Drop-in Integration Instructions</h2>
         <p>To embed this assistant into any Django template or website, add a single script tag before <code>&lt;/body&gt;</code>:</p>
 
-        <pre><code>&lt;!-- 1. Drop-in Script Tag --&gt;
-&lt;script 
-  src="/static/chat-widget.js" 
+        <pre><code>&lt;!-- 1. Drop-in Script Tag (self-contained marked + DOMPurify bundle) --&gt;
+&lt;script
+  src="/static/chat-widget.js"
   data-api-url="http://localhost:8000"
   data-agent="portfolio"
+  data-theme="dark"
+  data-lock-agent="false"
 &gt;&lt;/script&gt;</code></pre>
 
         <h2 style="margin-top: 24px;">Programmatic Control (JavaScript API)</h2>
@@ -170,7 +172,8 @@
           <button class="api-btn secondary" onclick="window.AiChatWidget.setAgent('portfolio')">💼 Portfolio</button>
           <button class="api-btn secondary" onclick="window.AiChatWidget.setAgent('ecommerce')">🛍️ Ecommerce</button>
           <button class="api-btn secondary" onclick="window.AiChatWidget.setAgent('analytics')">📊 Analytics</button>
-          <button class="api-btn secondary" onclick="window.AiChatWidget.setAgent('general')">⚡ General</button>
+          <button class="api-btn secondary" onclick="window.AiChatWidget.setTheme('dark')">🌙 Dark Theme</button>
+          <button class="api-btn secondary" onclick="window.AiChatWidget.setTheme('light')">☀️ Light Theme</button>
           <button class="api-btn" onclick="window.AiChatWidget.sendMessage('Hello, could you give me a summary of your capabilities?')">Send Demo Question</button>
         </div>
       </main>
@@ -178,10 +181,10 @@
       <aside class="card">
         <h2>Verified Features</h2>
         <ul style="margin-left: 20px; color: var(--host-text-muted); font-size: 14px;">
-          <li><strong>Zero-Dependencies:</strong> No React, jQuery, or external libraries required.</li>
-          <li><strong>Shadow DOM Encapsulation:</strong> Zero CSS style leaking.</li>
-          <li><strong>SSE Streaming:</strong> Real-time token-by-token rendering.</li>
-          <li><strong>Multi-Agent:</strong> Fast specialized agent switcher.</li>
+          <li><strong>Self-Contained Bundle:</strong> Bundles <code>marked</code> + <code>DOMPurify</code> with zero runtime CDN calls.</li>
+          <li><strong>Shadow DOM Encapsulation:</strong> Zero CSS style leaking, plus <code>theme="dark|light|auto"</code>.</li>
+          <li><strong>SSE Streaming:</strong> Real-time token-by-token rendering with live tool status strip.</li>
+          <li><strong>Multi-Agent:</strong> Switch between registered agents or lock with <code>data-lock-agent="true"</code>.</li>
           <li><strong>Persistence:</strong> Session memory via <code>sessionStorage</code>.</li>
         </ul>
 

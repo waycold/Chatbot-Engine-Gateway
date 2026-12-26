@@ -52,6 +52,7 @@ logs/
 tmp/
 temp/
 scratch/
+node_modules/
 
 # IDEs & OS Files
 .vscode/

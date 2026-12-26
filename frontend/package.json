@@ -1,0 +1,20 @@
+{
+  "name": "chatbot-engine-gateway-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Drop-in Shadow DOM chat widget and dashboard frontend for Chatbot-Engine-Gateway",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:check": "node build.mjs --check",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.5",
+    "marked": "^15.0.7"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "jsdom": "^26.0.0"
+  }
+}

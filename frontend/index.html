@@ -53,11 +53,6 @@
             <span class="nav-tab-text">Corporate Analytics</span>
             <span class="tab-badge-highlight">KPIs</span>
           </button>
-          
-          <button type="button" class="nav-tab" data-agent="general" role="tab" aria-selected="false" id="tab-general">
-            <span class="nav-tab-icon">⚡</span>
-            <span class="nav-tab-text">General</span>
-          </button>
         </nav>
 
         <!-- Mobile / Fallback Dropdown Selector -->
@@ -93,13 +88,6 @@
                 <div class="option-content">
                   <span class="option-title">Analytics Agent</span>
                   <span class="option-desc">Corporate metrics, KPIs, and reports</span>
-                </div>
-              </div>
-              <div class="option-item" id="agent-option-general" data-agent="general" role="option" aria-selected="false">
-                <span class="option-icon">⚡</span>
-                <div class="option-content">
-                  <span class="option-title">General Assistant</span>
-                  <span class="option-desc">General orchestrator and open inquiries</span>
                 </div>
               </div>
             </div>
@@ -247,6 +235,12 @@
         <section class="messages-container" id="messages-container" aria-live="polite">
           <!-- Chat messages rendered dynamically here -->
         </section>
+
+        <!-- Live Tool Status Indicator -->
+        <div class="tool-status-indicator hidden" id="tool-status-indicator" role="status" aria-live="polite">
+          <span class="tool-status-dot" aria-hidden="true"></span>
+          <span class="tool-status-text" id="tool-status-text"></span>
+        </div>
 
         <!-- Streaming / Typing Indicator (Floating or inline) -->
         <div class="typing-indicator-container hidden" id="typing-indicator">

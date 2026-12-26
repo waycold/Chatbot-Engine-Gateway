@@ -56,5 +56,14 @@ jobs:
       - name: Run Ruff Lint Check
         run: ruff check tests/test_cross_repo_contracts.py .agents/hooks/post_edit_check.py app/core/security.py
 
+      - name: Install Frontend Build & Test Dependencies
+        run: npm --prefix frontend ci
+
+      - name: Verify Frontend Bundles Are In Sync
+        run: npm --prefix frontend run build:check
+
+      - name: Run Frontend Unit Tests
+        run: npm --prefix frontend test
+
       - name: Run Chat Widget SSE Tests
         run: node --test tests/test_chat_widget_sse.mjs
