@@ -75,7 +75,7 @@ class RecordingDjangoService:
         """Records the upsert, optionally rejecting selected task ids."""
         self.upserts.append(kwargs)
         if kwargs.get("task_id") in self.upsert_error_for:
-            return {"status": "error", "error": "índice rechazó el vector", "task_id": kwargs.get("task_id")}
+            return {"status": "error", "error": "index rejected the vector", "task_id": kwargs.get("task_id")}
         return {"status": "success", "task_id": kwargs.get("task_id"), "dimensions": len(kwargs.get("vector", []))}
 
     async def mark_embedding_error(self, task_id: str, error: str) -> dict[str, Any]:
@@ -87,10 +87,10 @@ class RecordingDjangoService:
 def _default_tasks() -> list[dict[str, Any]]:
     """Builds a four-task outbox batch where exactly one text is poisoned."""
     return [
-        {"task_id": "emb_001", "item_id": 1, "text": "Servicio Cloud AI. Categoría: Servicios.", "content_hash": "sha256:a"},
-        {"task_id": "emb_002", "item_id": 2, "text": "POISON Consultoría DevOps.", "content_hash": "sha256:b"},
-        {"task_id": "emb_003", "item_id": 3, "text": "Curso FastAPI. Categoría: Cursos.", "content_hash": "sha256:c"},
-        {"task_id": "emb_004", "item_id": 4, "text": "Módulo LLM. Categoría: Software.", "content_hash": "sha256:d"},
+        {"task_id": "emb_001", "item_id": 1, "text": "Cloud AI Service. Category: Services.", "content_hash": "sha256:a"},
+        {"task_id": "emb_002", "item_id": 2, "text": "POISON DevOps Consulting.", "content_hash": "sha256:b"},
+        {"task_id": "emb_003", "item_id": 3, "text": "FastAPI Course. Category: Courses.", "content_hash": "sha256:c"},
+        {"task_id": "emb_004", "item_id": 4, "text": "LLM Module. Category: Software.", "content_hash": "sha256:d"},
     ]
 
 

@@ -183,7 +183,9 @@ class AnalyticsAgent(BaseAgent):
         # "este año" / "this year"
         if re.search(r'\beste\s+año\b|\bthis\s+year\b', t):
             y = today.year
-            return f"{y}-01-01", f"{y}-12-31"
+            has_month = any(re.search(rf'\b{m}\b', t) for m in MONTHS)
+            if not has_month:
+                return f"{y}-01-01", f"{y}-12-31"
 
         # "este mes" / "this month"
         if re.search(r'\beste\s+mes\b|\bthis\s+month\b', t):
@@ -404,7 +406,7 @@ class AnalyticsAgent(BaseAgent):
                     context_data["sql_results"] = {
                         "status": "error",
                         "blocked": True,
-                        "error": "Access denied (Acceso denegado): SQL console requires a valid staff JWT token.",
+                        "error": "Access denied: SQL console requires a valid staff JWT token.",
                     }
 
             # 2. Check for Inventory Health

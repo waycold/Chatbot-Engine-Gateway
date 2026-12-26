@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -144,15 +144,15 @@
 
   <div class="container">
     <header>
-      <span class="badge">Portal Demo / Monolito Django Host Simulation</span>
-      <h1>Prueba de Integración: Drop-in Chat Widget</h1>
-      <p class="lead">Esta página simula un sitio anfitrión (por ejemplo Django templates, Shopify, o portal externo) consumiendo el widget autónomo con Shadow DOM sin colisión de estilos.</p>
+      <span class="badge">Portal Demo / Django Host Simulation</span>
+      <h1>Integration Test: Drop-in Chat Widget</h1>
+      <p class="lead">This page simulates a host site (e.g. Django templates, Shopify, or external portal) consuming the standalone Shadow DOM widget without CSS style leakage.</p>
     </header>
 
     <div class="grid">
       <main class="card">
-        <h2>Instrucciones de Integración Drop-in</h2>
-        <p>Para incrustar este asistente en cualquier template de Django o sitio web, basta con agregar una única etiqueta de script antes de <code>&lt;/body&gt;</code>:</p>
+        <h2>Drop-in Integration Instructions</h2>
+        <p>To embed this assistant into any Django template or website, add a single script tag before <code>&lt;/body&gt;</code>:</p>
 
         <pre><code>&lt;!-- 1. Drop-in Script Tag --&gt;
 &lt;script 
@@ -161,32 +161,32 @@
   data-agent="portfolio"
 &gt;&lt;/script&gt;</code></pre>
 
-        <h2 style="margin-top: 24px;">Control Programático (JavaScript API)</h2>
-        <p>El widget expone métodos globales en <code>window.AiChatWidget</code> para que el sitio anfitrión pueda interactuar con el chat:</p>
+        <h2 style="margin-top: 24px;">Programmatic Control (JavaScript API)</h2>
+        <p>The widget exposes global methods on <code>window.AiChatWidget</code> so the host site can interact with the chat:</p>
 
         <div class="btn-group">
-          <button class="api-btn" onclick="window.AiChatWidget.open()">Abrir Widget</button>
-          <button class="api-btn secondary" onclick="window.AiChatWidget.close()">Cerrar Widget</button>
+          <button class="api-btn" onclick="window.AiChatWidget.open()">Open Widget</button>
+          <button class="api-btn secondary" onclick="window.AiChatWidget.close()">Close Widget</button>
           <button class="api-btn secondary" onclick="window.AiChatWidget.setAgent('portfolio')">💼 Portfolio</button>
           <button class="api-btn secondary" onclick="window.AiChatWidget.setAgent('ecommerce')">🛍️ Ecommerce</button>
           <button class="api-btn secondary" onclick="window.AiChatWidget.setAgent('analytics')">📊 Analytics</button>
           <button class="api-btn secondary" onclick="window.AiChatWidget.setAgent('general')">⚡ General</button>
-          <button class="api-btn" onclick="window.AiChatWidget.sendMessage('Hola, ¿podrías darme un resumen de tus capacidades?')">Enviar Pregunta Demo</button>
+          <button class="api-btn" onclick="window.AiChatWidget.sendMessage('Hello, could you give me a summary of your capabilities?')">Send Demo Question</button>
         </div>
       </main>
 
       <aside class="card">
-        <h2>Características Verificadas</h2>
+        <h2>Verified Features</h2>
         <ul style="margin-left: 20px; color: var(--host-text-muted); font-size: 14px;">
-          <li><strong>Zero-Dependencies:</strong> Sin React, jQuery ni librerías externas.</li>
-          <li><strong>Shadow DOM Encapsulation:</strong> Cero fuga de estilos CSS.</li>
-          <li><strong>SSE Streaming:</strong> Renderizado token a token en tiempo real.</li>
-          <li><strong>Multi-Agent:</strong> Selector rápido de agentes especializados.</li>
-          <li><strong>Persistencia:</strong> Memoria de sesión vía <code>sessionStorage</code>.</li>
+          <li><strong>Zero-Dependencies:</strong> No React, jQuery, or external libraries required.</li>
+          <li><strong>Shadow DOM Encapsulation:</strong> Zero CSS style leaking.</li>
+          <li><strong>SSE Streaming:</strong> Real-time token-by-token rendering.</li>
+          <li><strong>Multi-Agent:</strong> Fast specialized agent switcher.</li>
+          <li><strong>Persistence:</strong> Session memory via <code>sessionStorage</code>.</li>
         </ul>
 
         <div style="margin-top: 20px; padding: 12px; background: #f1f5f9; border-radius: 8px; font-size: 13px;">
-          <strong>Vista Completa:</strong> Puedes acceder a la aplicación completa en <a href="index.html" style="color: var(--host-primary);">index.html</a>.
+          <strong>Full View:</strong> You can access the full standalone interface at <a href="index.html" style="color: var(--host-primary);">index.html</a>.
         </div>
       </aside>
     </div>

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from app.services.knowledge_base import DEFAULT_ECOMMERCE_FALLBACK_CONTEXT, KnowledgeBaseService
 
-REAL_POLICY_PATH = Path("data/ecommerce_business_context.md")
+REAL_POLICY_PATH = Path(__file__).resolve().parent.parent / "data" / "ecommerce_business_context.md"
 
 
 @pytest.fixture(scope="module")
@@ -63,3 +63,44 @@ class TestFallbackMirrorsRealPolicy:
         service = KnowledgeBaseService(default_ecommerce_path="data/does_not_exist_9999.md")
         content = await service.get_ecommerce_context()
         assert content == DEFAULT_ECOMMERCE_FALLBACK_CONTEXT
+
+
+class TestKnowledgeBaseCachingAndFallback:
+    """Covers TTL cache hits, reloads after expiry, and stale-cache fallback on deletion."""
+
+    @pytest.mark.asyncio
+    async def test_cache_reloads_after_ttl_expires(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        now = 1000.0
+        monkeypatch.setattr("app.services.knowledge_base.time.time", lambda: now)
+
+        policy = tmp_path / "policy.md"
+        policy.write_text("Policy v1", encoding="utf-8")
+        service = KnowledgeBaseService(default_ecommerce_path=str(policy))
+
+        assert await service.get_ecommerce_context() == "Policy v1"
+
+        policy.write_text("Policy v2", encoding="utf-8")
+        now += 5.0
+        assert await service.get_ecommerce_context() == "Policy v1"
+
+        now += 6.0
+        assert await service.get_ecommerce_context() == "Policy v2"
+
+    @pytest.mark.asyncio
+    async def test_serves_stale_cache_when_file_disappears_after_ttl(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        now = 2000.0
+        monkeypatch.setattr("app.services.knowledge_base.time.time", lambda: now)
+
+        policy = tmp_path / "policy.md"
+        policy.write_text("Cached policy v1", encoding="utf-8")
+        service = KnowledgeBaseService(default_ecommerce_path=str(policy))
+
+        assert await service.get_ecommerce_context() == "Cached policy v1"
+
+        policy.unlink()
+        now += 11.0
+        assert await service.get_ecommerce_context() == "Cached policy v1"

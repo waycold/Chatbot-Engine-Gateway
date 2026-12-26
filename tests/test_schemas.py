@@ -1,7 +1,17 @@
 """Unit tests for Pydantic request/response schemas and DTOs."""
 import pytest
 from pydantic import ValidationError
-from app.schemas.payload import ChatRequest, ChatResponse, HealthResponse
+from app.schemas.payload import (
+    AgentInfo,
+    AgentListResponse,
+    ChatRequest,
+    ChatResponse,
+    ClearHistoryResponse,
+    HealthResponse,
+    MessageHistoryItem,
+    SessionHistoryResponse,
+    StreamTokenChunk,
+)
 
 
 class TestChatRequestSchema:
@@ -12,12 +22,12 @@ class TestChatRequestSchema:
         data = {
             "agent_id": "portfolio",
             "session_id": "sess_12345",
-            "message": "Hola, ¿cuáles son tus habilidades técnicas?",
+            "message": "Hello, what are your technical skills?",
         }
         req = ChatRequest(**data)
         assert req.agent_id == "portfolio"
         assert req.session_id == "sess_12345"
-        assert req.message == "Hola, ¿cuáles son tus habilidades técnicas?"
+        assert req.message == "Hello, what are your technical skills?"
         assert req.stream is True
 
     def test_valid_chat_request_explicit_stream_false(self) -> None:
@@ -25,7 +35,7 @@ class TestChatRequestSchema:
         data = {
             "agent_id": "ecommerce",
             "session_id": "sess_999",
-            "message": "Consultar catálogo",
+            "message": "Query catalog",
             "stream": False,
         }
         req = ChatRequest(**data)
@@ -67,18 +77,18 @@ class TestChatRequestSchema:
         """Verifies that incompatible data types raise ValidationError."""
         # agent_id as a dictionary/list
         with pytest.raises(ValidationError):
-            ChatRequest(agent_id=["portfolio"], session_id="sess_1", message="hola")
+            ChatRequest(agent_id=["portfolio"], session_id="sess_1", message="hello")
 
         # stream as invalid non-boolean string
         with pytest.raises(ValidationError):
-            ChatRequest(agent_id="portfolio", session_id="sess_1", message="hola", stream="not-a-bool")
+            ChatRequest(agent_id="portfolio", session_id="sess_1", message="hello", stream="not-a-bool")
 
     def test_chat_request_unicode_and_emojis(self) -> None:
         """Verifies handling of UTF-8, accented characters, and emojis."""
         req = ChatRequest(
             agent_id="portfolio",
             session_id="sess_🚀_123",
-            message="¿Qué servicios de Inteligencia Artificial ofrecen? 🤖✨",
+            message="What Artificial Intelligence services do you offer? 🤖✨",
         )
         assert "🤖✨" in req.message
         assert "🚀" in req.session_id
@@ -98,7 +108,7 @@ class TestChatRequestSchema:
         req = ChatRequest(
             agent_id="ecommerce",
             session_id="sess_abc",
-            message="Comprar producto",
+            message="Buy product",
             stream=True,
         )
         dumped = req.model_dump()
@@ -115,11 +125,11 @@ class TestChatResponseSchema:
         res = ChatResponse(
             agent_id="portfolio",
             session_id="sess_123",
-            message="Respuesta completa del agente",
+            message="Complete agent response",
         )
         assert res.agent_id == "portfolio"
         assert res.session_id == "sess_123"
-        assert res.message == "Respuesta completa del agente"
+        assert res.message == "Complete agent response"
         assert res.metadata == {}
 
     def test_valid_chat_response_with_custom_metadata(self) -> None:
@@ -134,7 +144,7 @@ class TestChatResponseSchema:
         res = ChatResponse(
             agent_id="portfolio",
             session_id="sess_123",
-            message="Detalle de servicios",
+            message="Services breakdown",
             metadata=metadata,
         )
         assert res.metadata["model"] == "gemini-3.7-flash"
@@ -184,3 +194,29 @@ class TestHealthResponseSchema:
         """Verifies that missing app_name, environment, or version fails validation."""
         with pytest.raises(ValidationError):
             HealthResponse(app_name="AI Gateway")
+
+
+class TestSecondarySchemas:
+    """Covers instantiation and serialization of the remaining 6 payload models."""
+
+    def test_stream_token_chunk(self) -> None:
+        chunk = StreamTokenChunk(
+            token="hola ", agent_id="ecommerce", session_id="s1", done=False, metadata={"k": "v"}
+        )
+        assert chunk.model_dump()["token"] == "hola "
+        assert chunk.done is False
+
+    def test_agent_info_and_list_response(self) -> None:
+        info = AgentInfo(
+            agent_id="portfolio", name="Portfolio", description="CV agent", capabilities=["cv"]
+        )
+        listing = AgentListResponse(agents=[info])
+        assert listing.model_dump()["agents"][0]["agent_id"] == "portfolio"
+
+    def test_history_and_clear_responses(self) -> None:
+        item = MessageHistoryItem(role="user", content="Hola", timestamp="2026-12-25T15:00:00Z")
+        history = SessionHistoryResponse(session_id="s1", messages=[item], total_messages=1)
+        assert history.model_dump()["messages"][0]["content"] == "Hola"
+
+        cleared = ClearHistoryResponse(session_id="s1", status="ok", message="Cleared")
+        assert cleared.model_dump()["status"] == "ok"

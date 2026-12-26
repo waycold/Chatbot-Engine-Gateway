@@ -56,17 +56,17 @@ class ToolChainAgent(BaseAgent):
     ) -> AsyncGenerator[str, None]:
         """Emits two full tool cycles, then three answer tokens."""
         for tool_name, label in (
-            ("semantic_catalog_search", "Buscando en el catálogo..."),
-            ("check_stock_and_price", "Verificando stock y precio..."),
+            ("semantic_catalog_search", "Searching the catalog..."),
+            ("check_stock_and_price", "Checking stock and price..."),
         ):
             if event_sink is not None:
                 await event_sink("tool_start", {"tool": tool_name, "label": label})
                 await event_sink("tool_end", {"tool": tool_name, "ok": True})
 
         if self.fail_midway:
-            raise RuntimeError("el proveedor de modelos falló a mitad del stream")
+            raise RuntimeError("the model provider failed mid-stream")
 
-        for token in ("El curso ", "de FastAPI ", "está disponible."):
+        for token in ("The FastAPI ", "course ", "is available."):
             yield token
 
 
@@ -87,7 +87,7 @@ class ToollessAgent(BaseAgent):
 
     async def process_stream(self, request: ChatRequest) -> AsyncGenerator[str, None]:
         """Yields plain tokens with no progress events at all."""
-        for token in ("Hola ", "soy ", "el portafolio."):
+        for token in ("Hello ", "I am ", "the portfolio."):
             yield token
 
 
@@ -99,7 +99,7 @@ def install_dispatcher(monkeypatch: pytest.MonkeyPatch, agent: BaseAgent) -> Age
     return dispatcher
 
 
-def payload(agent_id: str = "ecommerce", message: str = "¿tenés el curso de FastAPI?") -> dict[str, Any]:
+def payload(agent_id: str = "ecommerce", message: str = "do you have the FastAPI course?") -> dict[str, Any]:
     """Builds a streaming chat request payload."""
     return {"agent_id": agent_id, "session_id": "sess_sse_qa", "message": message, "stream": True}
 
@@ -186,6 +186,7 @@ class TestToolProgressFrames:
         frames = parse_sse(stream_body(sync_client, payload()))
         bodies = [json.loads(f["data"]) for f in frames if f["event"] in {"tool_start", "tool_end"}]
 
+        assert len(bodies) == 4
         assert all(body["session_id"] == "sess_sse_qa" for body in bodies)
         assert all(body["agent_id"] == "ecommerce" for body in bodies)
 
@@ -205,6 +206,8 @@ class TestToolProgressFrames:
             for frame in frames
             if frame["event"] in {"tool_start", "tool_end"}
         ]
+
+        assert len(sequence) == 4
 
         open_tools: set[str] = set()
         for event_name, tool in sequence:
@@ -268,7 +271,7 @@ class TestStreamBackwardsCompatibility:
         ]
 
         assert [chunk["token"] for chunk in token_frames if not chunk["done"]] == [
-            "El curso ", "de FastAPI ", "está disponible.",
+            "The FastAPI ", "course ", "is available.",
         ]
         assert all(chunk["session_id"] == "sess_sse_qa" for chunk in token_frames)
         assert all(chunk["agent_id"] == "ecommerce" for chunk in token_frames)
@@ -331,7 +334,7 @@ class TestStreamBackwardsCompatibility:
         """
         install_dispatcher(monkeypatch, ToollessAgent())
 
-        frames = parse_sse(stream_body(sync_client, payload(agent_id="portfolio", message="hola")))
+        frames = parse_sse(stream_body(sync_client, payload(agent_id="portfolio", message="hello")))
 
         assert all(frame["event"] is None for frame in frames), "no named events on a tool-less turn"
         assert frames[-1]["data"] == "[DONE]"
@@ -347,14 +350,14 @@ class TestStreamBackwardsCompatibility:
         """
         install_dispatcher(monkeypatch, ToollessAgent())
 
-        frames = parse_sse(stream_body(sync_client, payload(agent_id="portfolio", message="hola")))
+        frames = parse_sse(stream_body(sync_client, payload(agent_id="portfolio", message="hello")))
         tokens = [
             json.loads(frame["data"])["token"]
             for frame in frames
             if frame["event"] is None and frame["data"] != "[DONE]"
         ]
 
-        assert "".join(tokens) == "Hola soy el portafolio."
+        assert "".join(tokens) == "Hello I am the portfolio."
 
 
 # ==============================================================================
@@ -395,4 +398,9 @@ class TestStreamErrorHandling:
         names = [frame["event"] for frame in frames if frame["event"]]
 
         assert names.count("tool_start") == 2
+        assert names.count("tool_end") == 2
         assert names[-1] == "error"
+
+        error_payload = json.loads([f["data"] for f in frames if f["event"] == "error"][0])
+        assert error_payload["status_code"] == 500
+        assert error_payload["done"] is True

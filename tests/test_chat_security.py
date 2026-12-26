@@ -47,7 +47,6 @@ from fastapi.testclient import TestClient
 
 from app.api.v1 import chat as chat_module
 from app.core.config import settings
-from app.core.rate_limit import reset_rate_limiter
 from app.schemas.payload import ChatRequest, ChatResponse
 from app.services.memory import get_memory_service
 
@@ -67,20 +66,9 @@ def chat_payload(session_id: str, stream: bool = False, message: str = "hola") -
 
 
 # ==============================================================================
-# Fixtures: rate limiter isolation + a controllable fake dispatcher
+# Fixtures: generous rate limits + a controllable fake dispatcher
+# (global hit-counter isolation lives in `tests/conftest.py`)
 # ==============================================================================
-
-@pytest.fixture(autouse=True)
-def _isolated_rate_limiter_state() -> Any:
-    """Resets the shared, process-wide limiter storage before AND after each test.
-
-    See the module docstring's "RATE LIMITER TEST ISOLATION" section for why this
-    is mandatory in this specific file, not just good hygiene.
-    """
-    reset_rate_limiter()
-    yield
-    reset_rate_limiter()
-
 
 @pytest.fixture(autouse=True)
 def _generous_rate_limits_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -204,7 +192,8 @@ class TestChatRateLimiting:
         monkeypatch.setattr(settings, "RATE_LIMIT_CHAT_PER_MINUTE", 1)
         install_counting_dispatcher(monkeypatch)
 
-        sync_client.post(CHAT_URL, json=chat_payload("sess_rl_shape"))
+        first = sync_client.post(CHAT_URL, json=chat_payload("sess_rl_shape"))
+        assert first.status_code == 200
         blocked = sync_client.post(CHAT_URL, json=chat_payload("sess_rl_shape"))
 
         assert blocked.status_code == 429
@@ -314,3 +303,94 @@ class TestHistoryOwnershipIDOR:
 
         second = sync_client.post(CHAT_URL, json=chat_payload(session_id, message="turn two"))
         assert OWNER_COOKIE_NAME not in second.cookies
+
+    def test_cross_session_cookie_returns_404(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A valid ownership cookie for session A must not read or delete session B."""
+        cookie_a = self._create_session_and_capture_owner_cookie(
+            sync_client, monkeypatch, "sess_idor_cross_a", "secret A",
+        )
+        self._create_session_and_capture_owner_cookie(
+            sync_client, monkeypatch, "sess_idor_cross_b", "secret B",
+        )
+
+        sync_client.cookies.clear()
+        sync_client.cookies.set(OWNER_COOKIE_NAME, cookie_a)
+        assert sync_client.get(history_url("sess_idor_cross_b")).status_code == 404
+        assert sync_client.delete(history_url("sess_idor_cross_b")).status_code == 404
+
+    def test_delete_without_cookie_returns_404(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """DELETE /history without an ownership cookie returns 404 without deleting."""
+        session_id = "sess_idor_del_nocookie"
+        self._create_session_and_capture_owner_cookie(
+            sync_client, monkeypatch, session_id, "keep me",
+        )
+
+        sync_client.cookies.clear()
+        assert sync_client.delete(history_url(session_id)).status_code == 404
+
+
+# ==============================================================================
+# Unit tests: session_or_ip_key & cookie flags
+# ==============================================================================
+
+class TestSessionOrIpKey:
+    """Direct unit tests for app.core.rate_limit.session_or_ip_key."""
+
+    @staticmethod
+    def _make_request(body: bytes | None, host: str = "10.0.0.1") -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(_body=body, client=SimpleNamespace(host=host))
+
+    def test_extracts_and_strips_valid_session_id(self) -> None:
+        from app.core.rate_limit import session_or_ip_key
+
+        req = self._make_request(b'{"session_id": "  sess_1  ", "message": "hola"}')
+        assert session_or_ip_key(req) == "session:sess_1"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b'{"session_id": "   "}',
+            b'{"session_id": ""}',
+            b"{bad json",
+            b"[1, 2, 3]",
+            None,
+        ],
+        ids=["whitespace-session", "empty-session", "malformed-json", "non-dict-json", "none-body"],
+    )
+    def test_falls_back_to_ip_without_raising(self, body: bytes | None) -> None:
+        from app.core.rate_limit import session_or_ip_key
+
+        req = self._make_request(body, host="10.0.0.9")
+        assert session_or_ip_key(req) == "ip:10.0.0.9"
+
+
+class TestOwnerCookieFlags:
+    """Verifies HttpOnly, Secure, and SameSite pairing per environment."""
+
+    @pytest.mark.parametrize("env", ["development", "testing"])
+    def test_local_environments_use_lax_and_insecure_cookie(
+        self, monkeypatch: pytest.MonkeyPatch, env: str,
+    ) -> None:
+        monkeypatch.setattr(settings, "ENVIRONMENT", env)
+        assert chat_module._owner_cookie_kwargs() == {
+            "httponly": True,
+            "secure": False,
+            "samesite": "lax",
+        }
+
+    @pytest.mark.parametrize("env", ["production", "staging"])
+    def test_deployed_environments_use_secure_and_none_samesite(
+        self, monkeypatch: pytest.MonkeyPatch, env: str,
+    ) -> None:
+        monkeypatch.setattr(settings, "ENVIRONMENT", env)
+        assert chat_module._owner_cookie_kwargs() == {
+            "httponly": True,
+            "secure": True,
+            "samesite": "none",
+        }

@@ -39,12 +39,15 @@ os.environ["REDIS_URL"] = "redis://localhost:6379/15"
 os.environ["DJANGO_BACKEND_URL"] = "http://test-django:8000"
 os.environ["BACKEND_CORS_ORIGINS"] = '["http://localhost:3000","http://test-frontend:3000"]'
 os.environ["ENABLE_MOCK_FALLBACK"] = "true"
+os.environ["DEFAULT_MODEL"] = "gemini-3.7-flash"
+os.environ["OPENROUTER_API_KEY"] = ""
 
 # The values the entire suite is written against. Named constants so the tripwire
 # below, and the fixtures further down, cannot drift away from the block above.
 TEST_ENVIRONMENT = "testing"
 TEST_INTERNAL_SECRET = "test-internal-secret-67890"
 TEST_DJANGO_BACKEND_URL = "http://test-django:8000"
+TEST_DEFAULT_MODEL = "gemini-3.7-flash"
 
 from typing import AsyncGenerator, Generator, Any
 from unittest.mock import AsyncMock, MagicMock
@@ -100,6 +103,8 @@ if (
     or _live_settings.INTERNAL_API_SECRET != TEST_INTERNAL_SECRET
     or _live_settings.DEBUG is not False
     or _live_settings.DJANGO_BACKEND_URL != TEST_DJANGO_BACKEND_URL
+    or _live_settings.DEFAULT_MODEL != TEST_DEFAULT_MODEL
+    or _live_settings.OPENROUTER_API_KEY != ""
 ):
     raise RuntimeError(
         "Test environment leak detected: the live application settings object "
@@ -109,6 +114,9 @@ if (
         f"  DEBUG               = {_live_settings.DEBUG!r} (expected False)\n"
         f"  DJANGO_BACKEND_URL  = {_live_settings.DJANGO_BACKEND_URL!r} "
         f"(expected {TEST_DJANGO_BACKEND_URL!r})\n"
+        f"  DEFAULT_MODEL       = {_live_settings.DEFAULT_MODEL!r} "
+        f"(expected {TEST_DEFAULT_MODEL!r})\n"
+        f"  OPENROUTER_API_KEY is set: {bool(_live_settings.OPENROUTER_API_KEY)}\n"
         f"  INTERNAL_API_SECRET matches the test value: "
         f"{_live_settings.INTERNAL_API_SECRET == TEST_INTERNAL_SECRET}\n"
         f"  app.core.config was imported before this conftest: {_config_was_already_imported}\n"
@@ -123,8 +131,12 @@ if (
         "removing the leak is the fix."
     )
 
+from app.core.rate_limit import reset_rate_limiter
 from app.main import create_application
 from app.schemas.payload import ChatRequest, ChatResponse, HealthResponse
+from app.services import catalog_search as _catalog_search_module
+from app.services import django_api as _django_api_module
+from app.services import memory as _memory_module
 from app.services.django_api import DjangoAPIService
 from app.services.embeddings import EmbeddingServiceError
 from app.services.llm_client import LLMClientService
@@ -134,6 +146,17 @@ from app.services.memory import RedisMemoryService
 # from settings) so a test that asserts on dimensionality fails loudly if the setting
 # is ever changed without the index being rebuilt.
 EMBEDDING_DIM = 768
+
+
+def _offline_django_transport_handler(request: httpx.Request) -> httpx.Response:
+    """Blocks real outbound network calls from DjangoAPIService during tests."""
+    raise httpx.ConnectError(
+        f"Offline test transport: blocked real network call to {request.url}",
+        request=request,
+    )
+
+
+_OFFLINE_DJANGO_TRANSPORT = httpx.MockTransport(_offline_django_transport_handler)
 
 
 @pytest.fixture(autouse=True)
@@ -149,6 +172,62 @@ def reset_analytics_auth_context() -> Generator[None, None, None]:
     _auth_status_var.set(None)
     yield
     _auth_status_var.set(None)
+
+
+@pytest.fixture(autouse=True)
+def isolate_django_http_client(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Prevents real DNS/TCP calls from DjangoAPIService and resets the global singleton.
+
+    Keeps constructing a real `httpx.AsyncClient` inside `_ensure_client` so
+    client-reuse tests (`test_django_api_service_reuses_single_http_client_across_calls`)
+    still observe the exact construction count and open/closed lifecycle.
+    """
+    def _offline_ensure_client(self: DjangoAPIService) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                base_url=self.base_url,
+                headers=self._headers,
+                timeout=self.timeout,
+                transport=_OFFLINE_DJANGO_TRANSPORT,
+            )
+        return self._client
+
+    monkeypatch.setattr(DjangoAPIService, "_ensure_client", _offline_ensure_client)
+    _django_api_module._django_service = None
+    yield
+    _django_api_module._django_service = None
+
+
+@pytest.fixture(autouse=True)
+def isolate_redis_memory(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Prevents real Redis connection attempts during lifespan and resets the memory singleton."""
+    async def _offline_init_pool(self: RedisMemoryService) -> None:
+        self._redis_client = None
+
+    monkeypatch.setattr(RedisMemoryService, "init_pool", _offline_init_pool)
+    _memory_module._memory_service = None
+    yield
+    _memory_module._memory_service = None
+
+
+@pytest.fixture(autouse=True)
+def isolate_rate_limiter() -> Generator[None, None, None]:
+    """Clears slowapi hit counters before and after every test."""
+    reset_rate_limiter()
+    yield
+    reset_rate_limiter()
+
+
+@pytest.fixture(autouse=True)
+def isolate_search_outcome_counters() -> Generator[None, None, None]:
+    """Resets in-process RAG search outcome counters around every test."""
+    _catalog_search_module._SEARCH_OUTCOME_COUNTS.update(
+        {"vector_success": 0, "lexical_degraded": 0, "error": 0}
+    )
+    yield
+    _catalog_search_module._SEARCH_OUTCOME_COUNTS.update(
+        {"vector_success": 0, "lexical_degraded": 0, "error": 0}
+    )
 
 
 # ==============================================================================
@@ -240,10 +319,10 @@ def deterministic_vector(dimensions: int = EMBEDDING_DIM) -> list[float]:
 def mock_genai_chunks() -> list[MockGenAIChunk]:
     """Provides a sequence of stream chunks."""
     return [
-        MockGenAIChunk("Hola, "),
-        MockGenAIChunk("soy el agente "),
-        MockGenAIChunk("especializado. "),
-        MockGenAIChunk("¿En qué te puedo colaborar hoy?"),
+        MockGenAIChunk("Hello, "),
+        MockGenAIChunk("I am the specialized "),
+        MockGenAIChunk("AI agent. "),
+        MockGenAIChunk("How can I assist you today?"),
     ]
 
 
@@ -254,7 +333,7 @@ def mock_genai_client(mock_genai_chunks: list[MockGenAIChunk]) -> MagicMock:
 
     # Mock standard non-streaming generation
     mock_client.models.generate_content.return_value = MockGenAIResponse(
-        text="Hola, soy el agente de IA. ¿En qué puedo ayudarte?"
+        text="Hello, I am the AI agent. How can I help you?"
     )
 
     # Mock async / sync streaming generator
@@ -270,17 +349,25 @@ def mock_genai_client(mock_genai_chunks: list[MockGenAIChunk]) -> MagicMock:
     mock_client.aio = MagicMock()
     mock_client.aio.models = MagicMock()
     mock_client.aio.models.generate_content = AsyncMock(
-        return_value=MockGenAIResponse("Respuesta asíncrona de IA")
+        return_value=MockGenAIResponse("Asynchronous AI Response")
     )
     mock_client.aio.models.generate_content_stream = MagicMock(side_effect=async_stream_generator)
+
+    def make_genai_embedding_response(content: Any) -> MockEmbeddingResponse:
+        return MockEmbeddingResponse()
 
     # Embedding API (Fase 2). `EmbeddingService._embed_once` prefers the async surface
     # (`client.aio.models.embed_content`) and falls back to the sync one, so both are
     # provided. Call kwargs are recorded by the mock, which is what the truncation and
     # task_type assertions in tests/test_embeddings.py inspect.
-    mock_client.aio.models.embed_content = AsyncMock(return_value=MockEmbeddingResponse())
-    mock_client.models.embed_content = MagicMock(return_value=MockEmbeddingResponse())
+    def sync_embed(*args: Any, **kwargs: Any) -> Any:
+        return make_genai_embedding_response(kwargs.get("contents") or kwargs.get("content") or "")
 
+    async def async_embed(*args: Any, **kwargs: Any) -> Any:
+        return make_genai_embedding_response(kwargs.get("contents") or kwargs.get("content") or "")
+
+    mock_client.models.embed_content = MagicMock(side_effect=sync_embed)
+    mock_client.aio.models.embed_content = AsyncMock(side_effect=async_embed)
     return mock_client
 
 
@@ -393,16 +480,16 @@ def mock_django_http_client() -> AsyncMock:
         # fields. Slugs are taken verbatim from data/catalog_fixture.json -- a guessed
         # slug renders /product/<slug>/ as a 404 for the customer.
         "items": [
-            {"id": 1, "title": "Servicio Cloud AI", "slug": "servicio-cloud-ai",
-             "price": 49.99, "stock": 10, "brand": "Cloud Ops Studio", "category": "Servicios"},
-            {"id": 2, "title": "Consultoría DevOps", "slug": "consultoria-devops",
-             "price": 120.00, "stock": 5, "brand": "Cloud Ops Studio", "category": "Servicios"},
+            {"id": 1, "title": "Cloud AI Service", "slug": "cloud-ai-service",
+             "price": 49.99, "stock": 10, "brand": "Cloud Ops Studio", "category": "Services"},
+            {"id": 2, "title": "DevOps Consulting", "slug": "devops-consulting",
+             "price": 120.00, "stock": 5, "brand": "Cloud Ops Studio", "category": "Services"},
         ],
         "results": [
-            {"id": 1, "title": "Servicio Cloud AI", "slug": "servicio-cloud-ai",
-             "price": 49.99, "stock": 10, "brand": "Cloud Ops Studio", "category": "Servicios"},
-            {"id": 2, "title": "Consultoría DevOps", "slug": "consultoria-devops",
-             "price": 120.00, "stock": 5, "brand": "Cloud Ops Studio", "category": "Servicios"},
+            {"id": 1, "title": "Cloud AI Service", "slug": "cloud-ai-service",
+             "price": 49.99, "stock": 10, "brand": "Cloud Ops Studio", "category": "Services"},
+            {"id": 2, "title": "DevOps Consulting", "slug": "devops-consulting",
+             "price": 120.00, "stock": 5, "brand": "Cloud Ops Studio", "category": "Services"},
         ],
     }
 
@@ -673,6 +760,70 @@ class FailingVectorDjangoService:
             "items": [{"id": 3, "title": "Curso FastAPI", "name": "Curso FastAPI"}],
             "not_found": [],
         }
+
+
+class HealthyDjangoService:
+    """Django double whose vector engine is healthy; its lexical engine must stay idle."""
+
+    def __init__(self) -> None:
+        self.vector_calls: list[dict[str, Any]] = []
+        self.lexical_called = False
+
+    async def vector_search(self, **kwargs: Any) -> dict[str, Any]:
+        """Serves a healthy pgvector response, honouring price filters."""
+        self.vector_calls.append(kwargs)
+        items = [
+            {"id": 3, "name": "Curso FastAPI", "category": "Cursos", "brand": "Academy Pro",
+             "price": 49.99, "stock": 50, "in_stock": True, "similarity": 0.93},
+            {"id": 4, "name": "Módulo LLM", "category": "Software", "brand": "GenAI Labs",
+             "price": 89.00, "stock": 25, "in_stock": True, "similarity": 0.88},
+        ]
+        if kwargs.get("min_price") is not None:
+            items = [item for item in items if item["price"] >= kwargs["min_price"]]
+        if kwargs.get("max_price") is not None:
+            items = [item for item in items if item["price"] <= kwargs["max_price"]]
+        if kwargs.get("category"):
+            items = [item for item in items if item["category"] == kwargs["category"]]
+        if kwargs.get("brand"):
+            items = [item for item in items if item["brand"] == kwargs["brand"]]
+        if kwargs.get("in_stock_only"):
+            items = [item for item in items if item["in_stock"]]
+        return {
+            "status": "success",
+            "count": len(items),
+            "items": items,
+            "engine": "pgvector",
+            "filters_applied": dict(kwargs),
+        }
+
+    async def find_similar_products(self, **kwargs: Any) -> dict[str, Any]:
+        """Serves a healthy similarity response."""
+        self.vector_calls.append(kwargs)
+        return {
+            "status": "success",
+            "reference_item_id": kwargs.get("item_id"),
+            "count": 1,
+            "items": [{"id": 4, "name": "Módulo LLM", "similarity": 0.88}],
+            "engine": "pgvector",
+        }
+
+    async def legacy_lexical_search(self, **kwargs: Any) -> dict[str, Any]:
+        """Must never be reached while the vector engine is healthy."""
+        self.lexical_called = True
+        raise AssertionError("the lexical engine must not run when vector search succeeds")
+
+    async def verify_items(self, **kwargs: Any) -> dict[str, Any]:
+        """Resolves reference item names."""
+        return {"status": "success", "items": [{"id": 3, "name": "Curso FastAPI"}], "not_found": []}
+
+
+class TotallyDownDjangoService(FailingVectorDjangoService):
+    """Both engines unavailable — the worst case the caller must still survive."""
+
+    async def legacy_lexical_search(self, **kwargs: Any) -> dict[str, Any]:
+        """The keyword engine is down too."""
+        self.lexical_calls.append(kwargs)
+        raise RuntimeError("catalog database unreachable")
 
 
 @pytest.fixture

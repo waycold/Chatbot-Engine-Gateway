@@ -12,6 +12,7 @@ from app.agents.tools import (
     CATALOG_RAG_TOOL_DECLARATIONS,
     execute_tool,
 )
+from app.core.config import settings
 from app.core.security import verify_internal_api_secret
 from app.services.django_api import DjangoAPIService
 from app.services.knowledge_base import KnowledgeBaseService
@@ -87,17 +88,46 @@ class TestDjangoAPIService:
         await client.aclose()
 
     @pytest.mark.asyncio
-    async def test_django_api_service_mock_call(self, mock_django_service: DjangoAPIService) -> None:
-        """Verifies interacting with mocked Django backend."""
-        client = await mock_django_service.get_client()
-        response = await client.get("/api/products/")
-        assert response.status_code == 200
-        data = response.json()
-        assert len(data["results"]) == 2
-        # Django's field is `title`; the raw wire payload carries no `name` mirror.
-        # The `name` mirror is added by the gateway's `_shape_catalog_item`, which this
-        # test bypasses by reading the HTTP response directly.
-        assert data["results"][0]["title"] == "Cloud AI Service"
+    async def test_django_api_service_mock_call(self) -> None:
+        """Verifies DjangoAPIService.search_catalog sends internal headers and shapes items."""
+        captured_requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured_requests.append(request)
+            return httpx.Response(
+                status_code=200,
+                json={
+                    "items": [
+                        {
+                            "id": 1,
+                            "title": "Cloud AI Service",
+                            "slug": "cloud-ai-service",
+                            "price": 49.99,
+                            "stock": 10,
+                            "brand": "Cloud Ops Studio",
+                            "category": "Services",
+                        }
+                    ]
+                },
+            )
+
+        service = DjangoAPIService()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            results = await service.search_catalog(query="Cloud", limit=5)
+        finally:
+            await service.close()
+
+        assert len(captured_requests) == 1
+        assert captured_requests[0].url.path == "/api/v1/internal/catalog/search/"
+        assert captured_requests[0].headers.get("x-internal-secret") == "test-internal-secret-67890"
+        assert len(results) == 1
+        assert results[0]["title"] == "Cloud AI Service"
+        assert results[0]["name"] == "Cloud AI Service"
 
     @pytest.mark.asyncio
     async def test_django_api_service_search_catalog_scoring(self) -> None:
@@ -108,17 +138,29 @@ class TestDjangoAPIService:
         assert "DevOps" in results[0]["title"] or "DevOps" in results[0]["description"]
 
     @pytest.mark.asyncio
-    async def test_django_api_service_timeout_handling(self) -> None:
-        """Verifies error handling when Django backend times out."""
-        service = DjangoAPIService()
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.side_effect = httpx.TimeoutException("Connection timed out to Django")
-        service.get_client = AsyncMock(return_value=mock_client)
+    async def test_django_api_service_timeout_handling(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verifies DjangoAPIService catches httpx.TimeoutException instead of propagating it."""
+        monkeypatch.setattr(settings, "ENABLE_MOCK_FALLBACK", False)
 
-        client = await service.get_client()
-        with pytest.raises(httpx.TimeoutException) as exc_info:
-            await client.get("/api/auth/verify/")
-        assert "Connection timed out" in str(exc_info.value)
+        def timeout_handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.TimeoutException("Connection timed out to Django", request=request)
+
+        service = DjangoAPIService()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(timeout_handler),
+        )
+        try:
+            results = await service.search_catalog(query="DevOps", limit=3)
+            health = await service.get_inventory_health()
+        finally:
+            await service.close()
+
+        assert results == []
+        assert health["status"] == "error"
 
     @pytest.mark.asyncio
     async def test_django_api_service_reuses_single_http_client_across_calls(self) -> None:
@@ -409,45 +451,52 @@ class TestLLMClientService:
 
     @pytest.mark.asyncio
     async def test_llm_client_mock_completion(self, mock_genai_client: MagicMock) -> None:
-        """Verifies mocked GenAI standard content generation."""
+        """Verifies LLMClientService.generate_content invokes the async GenAI client."""
         service = LLMClientService()
         service._client = mock_genai_client
 
-        # Call mock generate_content
-        response = service._client.models.generate_content(
-            model="gemini-3.7-flash",
-            contents="Hello Gemini",
-        )
-        assert response.text == "Hello, I am the AI agent. How can I help you?"
-        assert response.usage_metadata.total_token_count == 42
+        result = await service.generate_content(contents="Hello Gemini")
+
+        assert result == "Asynchronous AI Response"
+        mock_genai_client.aio.models.generate_content.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_llm_client_mock_streaming(self, mock_genai_client: MagicMock) -> None:
-        """Verifies mocked GenAI streaming token delivery."""
+        """Verifies LLMClientService.generate_content_stream yields streamed tokens."""
         service = LLMClientService()
         service._client = mock_genai_client
 
-        stream_gen = service._client.models.generate_content_stream(
-            model="gemini-3.7-flash",
-            contents="Give me an introduction",
-        )
+        tokens = [
+            chunk async for chunk in service.generate_content_stream(contents="Give me an introduction")
+        ]
 
-        tokens = [chunk.text for chunk in stream_gen]
         assert len(tokens) == 4
         assert tokens[0] == "Hello, "
         assert "".join(tokens) == "Hello, I am the specialized AI agent. How can I assist you today?"
 
-    def test_llm_client_rate_limit_error_handling(self) -> None:
-        """Verifies handling of Google AI Studio HTTP 429 Rate Limit exception."""
+    @pytest.mark.asyncio
+    async def test_llm_client_rate_limit_error_handling(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verifies LLMClientService retries HTTP 429 rate limits and degrades to contingency."""
         mock_client = MagicMock()
-        mock_client.models.generate_content.side_effect = Exception("429 RESOURCE_EXHAUSTED: Quota exceeded")
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        mock_client.aio.models.generate_content = AsyncMock(
+            side_effect=Exception("429 RESOURCE_EXHAUSTED: Quota exceeded"),
+        )
 
-        service = LLMClientService()
+        mock_sleep = AsyncMock()
+        monkeypatch.setattr("app.services.llm_client.asyncio.sleep", mock_sleep)
+
+        service = LLMClientService(api_key="AIzaSyA1234567890abcdefghijklmnopqrstuv")
         service._client = mock_client
 
-        with pytest.raises(Exception) as exc_info:
-            service._client.models.generate_content(model="gemini-3.7-flash", contents="Test")
-        assert "429 RESOURCE_EXHAUSTED" in str(exc_info.value)
+        result = await service.generate_content(contents="Test")
+
+        assert mock_client.aio.models.generate_content.call_count > len(service._get_candidate_models())
+        assert mock_sleep.await_count >= 1
+        assert "temporary contingency mode" in result
 
     # --------------------------------------------------------------------------
     # Real-method retry / fallback coverage (Fase 5).
@@ -523,7 +572,7 @@ class TestLLMClientService:
             side_effect=Exception("400 INVALID_ARGUMENT: malformed request body"),
         )
 
-        service = LLMClientService()
+        service = LLMClientService(api_key="AIzaSyA1234567890abcdefghijklmnopqrstuv")
         service._client = mock_client
         candidate_count = len(service._get_candidate_models())
 
@@ -532,7 +581,7 @@ class TestLLMClientService:
 
         result = await service.generate_content(contents="Hello Gemini")
 
-        assert isinstance(result, str)
+        assert "temporary contingency mode" in result
         assert mock_client.aio.models.generate_content.call_count == candidate_count
         mock_sleep.assert_not_called()
 
@@ -633,41 +682,41 @@ class TestRedisMemoryService:
 
     @pytest.mark.asyncio
     async def test_memory_service_session_cache_operations(self, mock_memory_service: RedisMemoryService) -> None:
-        """Verifies setting, getting, and deleting session data in Redis mock."""
+        """Verifies add_message, get_history, and clear_history use the real Redis key schema."""
         client = mock_memory_service._redis_client
         assert client is not None
 
-        # Set session context
-        await client.set("session:sess_100:context", '{"user_name": "Facundo", "role": "admin"}', ex=3600)
+        await mock_memory_service.add_message(session_id="sess_100", role="user", content="Hola")
 
-        # Retrieve session context
-        cached = await client.get("session:sess_100:context")
-        assert cached == '{"user_name": "Facundo", "role": "admin"}'
+        assert "gateway:session:sess_100:messages" in client.store
+        history = await mock_memory_service.get_history("sess_100")
+        assert len(history) == 1
+        assert history[0]["role"] == "user"
+        assert history[0]["content"] == "Hola"
 
-        # Delete session
-        deleted = await client.delete("session:sess_100:context")
-        assert deleted == 1
-
-        # Check key after delete
-        cached_after = await client.get("session:sess_100:context")
-        assert cached_after is None
+        await mock_memory_service.clear_history("sess_100")
+        assert await mock_memory_service.get_history("sess_100") == []
+        assert "gateway:session:sess_100:messages" not in client.store
 
     @pytest.mark.asyncio
     async def test_memory_service_conversation_history_list(self, mock_memory_service: RedisMemoryService) -> None:
-        """Verifies appending and fetching chat history message list in Redis mock."""
-        client = mock_memory_service._redis_client
-        assert client is not None
+        """Verifies ordered retrieval and limit slicing through RedisMemoryService."""
+        await mock_memory_service.add_message(session_id="sess_200", role="user", content="Hola")
+        await mock_memory_service.add_message(session_id="sess_200", role="model", content="Hola, ¿cómo estás?")
+        await mock_memory_service.add_message(session_id="sess_200", role="user", content="Necesito soporte")
 
-        history_key = "history:sess_200"
+        full_history = await mock_memory_service.get_history("sess_200", limit=10)
+        assert [m["content"] for m in full_history] == [
+            "Hola",
+            "Hola, ¿cómo estás?",
+            "Necesito soporte",
+        ]
 
-        # Append messages
-        await client.rpush(history_key, "User: Hola", "Assistant: Hola, ¿cómo estás?", "User: Necesito soporte")
-
-        # Fetch all messages
-        history = await client.lrange(history_key, 0, -1)
-        assert len(history) == 3
-        assert history[0] == "User: Hola"
-        assert history[2] == "User: Necesito soporte"
+        tail_history = await mock_memory_service.get_history("sess_200", limit=2)
+        assert [m["content"] for m in tail_history] == [
+            "Hola, ¿cómo estás?",
+            "Necesito soporte",
+        ]
 
     @pytest.mark.asyncio
     async def test_add_message_persists_agent_id(self, mock_memory_service: RedisMemoryService) -> None:
@@ -692,16 +741,20 @@ class TestRedisMemoryService:
 
     @pytest.mark.asyncio
     async def test_memory_service_redis_failure_resilience(self) -> None:
-        """Verifies handling when Redis connection fails or disconnects."""
-        failing_client = AsyncMock()
-        failing_client.get.side_effect = ConnectionError("Redis connection refused")
+        """Verifies RedisMemoryService falls back to in-memory store when Redis raises."""
+        failing_client = MagicMock()
+        failing_client.rpush = AsyncMock(side_effect=ConnectionError("Redis connection refused"))
+        failing_client.lrange = AsyncMock(side_effect=ConnectionError("Redis connection refused"))
+        failing_client.pipeline.side_effect = ConnectionError("Redis connection refused")
 
         service = RedisMemoryService()
         service._redis_client = failing_client
 
-        with pytest.raises(ConnectionError) as exc_info:
-            await service._redis_client.get("test_key")
-        assert "Redis connection refused" in str(exc_info.value)
+        await service.add_message(session_id="sess_fail", role="user", content="Hola")
+        history = await service.get_history("sess_fail")
+
+        assert len(history) == 1
+        assert history[0]["content"] == "Hola"
 
     @pytest.mark.asyncio
     async def test_add_message_with_healthy_redis_does_not_write_fallback_store(
@@ -999,3 +1052,172 @@ class TestMockFallbackToggle:
         context = await agent.get_context_augmentation(req)
         assert context is not None
         assert "No products currently available matching the inquiry." in context
+
+
+# ==============================================================================
+# Step 4 Regression & Gap Coverage: TimeoutError, OpenRouter, Memory Edge Cases
+# ==============================================================================
+
+class TestLLMTimeoutAndOpenRouterFallback:
+    """Covers bare TimeoutError retry and OpenRouter chat fallback paths."""
+
+    @pytest.mark.asyncio
+    async def test_llm_client_retries_bare_asyncio_timeout_error(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Regression: asyncio.timeout raises TimeoutError('') with empty str()."""
+        mock_client = MagicMock()
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        mock_client.aio.models.generate_content = AsyncMock(
+            side_effect=[TimeoutError(), MockGenAIResponse("Recovered after timeout")],
+        )
+        mock_sleep = AsyncMock()
+        monkeypatch.setattr("app.services.llm_client.asyncio.sleep", mock_sleep)
+
+        service = LLMClientService(api_key="AIzaSyA1234567890abcdefghijklmnopqrstuv")
+        service._client = mock_client
+
+        result = await service.generate_content(contents="Hello after timeout")
+
+        assert result == "Recovered after timeout"
+        assert mock_client.aio.models.generate_content.call_count == 2
+        assert mock_sleep.await_count == 1
+
+    def test_to_openai_messages_translates_gemini_roles_and_system(self) -> None:
+        """Maps system_instruction and model->assistant while skipping non-text parts."""
+        contents = [
+            {"role": "user", "parts": [{"text": "Hola"}]},
+            {"role": "model", "parts": [{"function_call": {"name": "search", "args": {}}}]},
+            {"role": "model", "parts": [{"text": "Encontré resultados"}]},
+        ]
+        messages = LLMClientService._to_openai_messages(
+            contents, system_instruction="Eres un asistente útil.",
+        )
+        assert messages == [
+            {"role": "system", "content": "Eres un asistente útil."},
+            {"role": "user", "content": "Hola"},
+            {"role": "assistant", "content": "Encontré resultados"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_try_openrouter_fallback_noop_without_api_key(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Without OPENROUTER_API_KEY configured, fallback returns None immediately."""
+        monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "")
+        service = LLMClientService()
+        assert await service._try_openrouter_fallback("Hola") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "status_code,json_body,expected",
+        [
+            (200, {"choices": [{"message": {"content": "OpenRouter answer"}}]}, "OpenRouter answer"),
+            (500, {"error": "upstream down"}, None),
+            (200, {"choices": []}, None),
+        ],
+        ids=["success", "http-500", "empty-choices"],
+    )
+    async def test_try_openrouter_fallback_success_and_error_paths(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        status_code: int,
+        json_body: dict[str, Any],
+        expected: Optional[str],
+    ) -> None:
+        """Covers 200 OK, HTTP error, and empty choices via httpx.MockTransport."""
+        monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "sk-or-test")
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(status_code=status_code, json=json_body)
+        )
+        real_async_client = httpx.AsyncClient
+
+        def _transport_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+            kwargs["transport"] = transport
+            return real_async_client(*args, **kwargs)
+
+        monkeypatch.setattr("app.services.llm_client.httpx.AsyncClient", _transport_client)
+
+        service = LLMClientService()
+        result = await service._try_openrouter_fallback("Hola", system_instruction="sys")
+        assert result == expected
+
+    @pytest.mark.asyncio
+    async def test_generate_content_falls_back_to_openrouter_when_gemini_exhausted(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """When all Gemini candidates fail, OpenRouter fallback serves the answer."""
+        monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "sk-or-test")
+        mock_client = MagicMock()
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        mock_client.aio.models.generate_content = AsyncMock(
+            side_effect=Exception("400 INVALID_ARGUMENT"),
+        )
+        monkeypatch.setattr("app.services.llm_client.asyncio.sleep", AsyncMock())
+
+        service = LLMClientService(api_key="AIzaSyA1234567890abcdefghijklmnopqrstuv")
+        service._client = mock_client
+        monkeypatch.setattr(
+            service, "_try_openrouter_fallback", AsyncMock(return_value="Fallback from OpenRouter"),
+        )
+
+        result = await service.generate_content(contents="Pregunta")
+        assert result == "Fallback from OpenRouter"
+
+
+class TestMemoryServiceEdgeCases:
+    """Covers corrupted Redis payloads, bundled TTL eviction, and concurrent ownership."""
+
+    @pytest.mark.asyncio
+    async def test_get_history_handles_corrupted_json_entries_in_redis(
+        self, mock_memory_service: RedisMemoryService,
+    ) -> None:
+        """Malformed JSON rows in Redis are wrapped as raw user text instead of crashing."""
+        client = mock_memory_service._redis_client
+        assert client is not None
+        client.store["gateway:session:sess_corrupt:messages"] = [
+            json.dumps({"role": "user", "content": "valid message", "agent_id": None}),
+            "{not-json",
+        ]
+
+        history = await mock_memory_service.get_history("sess_corrupt", limit=10)
+        assert len(history) == 2
+        assert history[0]["content"] == "valid message"
+        assert history[1] == {"role": "user", "content": "{not-json", "timestamp": ""}
+
+    def test_in_memory_fallback_store_evicts_history_and_owner_together_on_ttl(self) -> None:
+        """Message history and ownership record share one TTLCache entry and expire together."""
+        from cachetools import TTLCache
+        from app.services.memory import InMemoryFallbackStore
+
+        now = 100.0
+        store = InMemoryFallbackStore(max_items_per_session=2, max_sessions=10, session_ttl_seconds=10.0)
+        store._sessions = TTLCache(maxsize=10, ttl=10.0, timer=lambda: now)
+
+        assert store.ensure_owner("sess_ttl", "hash_abc") is True
+        store.add_message("sess_ttl", {"role": "user", "content": "m1"})
+        store.add_message("sess_ttl", {"role": "model", "content": "m2"})
+        store.add_message("sess_ttl", {"role": "user", "content": "m3"})
+
+        assert [m["content"] for m in store.get_history("sess_ttl", limit=10)] == ["m2", "m3"]
+        assert store.verify_owner("sess_ttl", "hash_abc") is True
+
+        now += 11.0
+        assert store.get_history("sess_ttl", limit=10) == []
+        assert store.verify_owner("sess_ttl", "hash_abc") is False
+
+    @pytest.mark.asyncio
+    async def test_concurrent_ensure_session_owner_mints_only_one_token(self) -> None:
+        """Two concurrent first-use calls for the same session must mint exactly one token."""
+        import asyncio
+
+        service = RedisMemoryService()
+        token_a, token_b = await asyncio.gather(
+            service.ensure_session_owner("sess_race"),
+            service.ensure_session_owner("sess_race"),
+        )
+        minted = [tok for tok in (token_a, token_b) if tok is not None]
+        assert len(minted) == 1
+        assert len(minted[0]) > 10

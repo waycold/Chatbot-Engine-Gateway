@@ -468,7 +468,7 @@ class TestAnonymousSqlSandboxRegression:
 
         assert django.sandbox_calls == [], "SECURITY REGRESSION: anonymous SQL reached the sandbox"
         assert '"blocked": true' in augmentation.lower()
-        assert "acceso denegado" in augmentation.lower()
+        assert "access denied" in augmentation.lower()
 
     @pytest.mark.parametrize(
         "message",
@@ -1347,12 +1347,13 @@ class TestTokenValidationCache:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Protects the bound on how long a stale grant can outlive Django's answer."""
-        monkeypatch.setattr(settings, "TOKEN_VALIDATION_CACHE_TTL_SECONDS", 0.01)
+        now = 1000.0
+        monkeypatch.setattr("app.services.django_api.time.monotonic", lambda: now)
+        monkeypatch.setattr(settings, "TOKEN_VALIDATION_CACHE_TTL_SECONDS", 10.0)
         service = _CountingDjangoService()
 
         await service.validate_user_token("token-abc")
-        import asyncio as _asyncio
-        await _asyncio.sleep(0.05)
+        now += 11.0
         await service.validate_user_token("token-abc")
 
         assert service.posts == ["token-abc", "token-abc"]

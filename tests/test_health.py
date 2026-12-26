@@ -2,7 +2,6 @@
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
-import httpx
 from app import main as main_module
 from app.core.config import settings
 from app.schemas.payload import HealthResponse
@@ -27,20 +26,31 @@ class TestHealthEndpoint:
         assert health_obj.status == "ok"
         assert health_obj.version is not None
 
-    @pytest.mark.asyncio
-    async def test_health_check_async(self, async_client: httpx.AsyncClient) -> None:
-        """Verifies that asynchronous GET /health via ASGITransport returns 200 OK."""
-        response = await async_client.get("/health")
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data["status"] == "ok"
+    def test_health_check_is_lightweight(
+        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verifies that /health is ultralightweight and never touches Redis or Django."""
+        def _fail_if_called() -> None:
+            raise AssertionError("/health must not touch external dependencies")
 
-    def test_health_check_is_lightweight(self, sync_client: TestClient) -> None:
-        """Verifies that /health is ultralightweight and does not require third-party dependencies."""
-        # /health should respond immediately with JSON content type
+        monkeypatch.setattr(main_module, "get_memory_service", _fail_if_called)
+        monkeypatch.setattr(main_module, "get_django_api_service", _fail_if_called)
+
         response = sync_client.get("/health")
         assert response.status_code == status.HTTP_200_OK
         assert "application/json" in response.headers.get("content-type", "")
+
+    def test_ping_endpoint(self, sync_client: TestClient) -> None:
+        """Verifies GET /ping returns minimal pong JSON."""
+        response = sync_client.get("/ping")
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {"ping": "pong"}
+
+    def test_cors_rejects_untrusted_origin(self, sync_client: TestClient) -> None:
+        """Untrusted Origin headers must not receive access-control-allow-origin."""
+        response = sync_client.get("/health", headers={"Origin": "https://evil.example.com"})
+        assert response.status_code == status.HTTP_200_OK
+        assert "access-control-allow-origin" not in response.headers
 
 
 class _StubDependencyService:
@@ -72,82 +82,39 @@ class TestHealthDetailsEndpoint:
         monkeypatch.setattr(main_module, "get_memory_service", lambda: _StubDependencyService(redis_ok))
         monkeypatch.setattr(main_module, "get_django_api_service", lambda: _StubDependencyService(django_ok))
 
-    def test_all_dependencies_healthy_is_ok(self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Redis + Django + a configured Gemini key together yield overall status 'ok'."""
-        self._wire(monkeypatch, redis_ok=True, django_ok=True)
-        monkeypatch.setattr(settings, "GEMINI_API_KEY", "real-configured-key")
+    @pytest.mark.parametrize(
+        "redis_ok,django_ok,gemini_key,expected_status",
+        [
+            (True, True, "real-configured-key", "ok"),
+            (False, True, "real-configured-key", "degraded"),
+            (True, False, "real-configured-key", "degraded"),
+            (True, True, "", "degraded"),
+            (False, False, "", "degraded"),
+        ],
+        ids=["all-healthy", "redis-down", "django-down", "missing-gemini-key", "all-down"],
+    )
+    def test_health_details_dependency_matrix(
+        self,
+        sync_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        redis_ok: bool,
+        django_ok: bool,
+        gemini_key: str,
+        expected_status: str,
+    ) -> None:
+        """Overall status is 'ok' iff Redis, Django, AND a Gemini API key are all healthy."""
+        self._wire(monkeypatch, redis_ok=redis_ok, django_ok=django_ok)
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", gemini_key)
 
         response = sync_client.get("/health/details")
 
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
-        assert data["status"] == "ok"
-        assert data["redis_healthy"] is True
-        assert data["django_healthy"] is True
-        assert data["gemini_configured"] is True
+        assert data["status"] == expected_status
+        assert data["redis_healthy"] is redis_ok
+        assert data["django_healthy"] is django_ok
+        assert data["gemini_configured"] is bool(gemini_key)
         HealthResponse.model_validate(data)
-
-    def test_redis_down_django_up_is_degraded_not_ok(
-        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Regression guard: this is exactly the case the old `or` logic reported as 'ok'."""
-        self._wire(monkeypatch, redis_ok=False, django_ok=True)
-        monkeypatch.setattr(settings, "GEMINI_API_KEY", "real-configured-key")
-
-        response = sync_client.get("/health/details")
-
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data["status"] == "degraded"
-        assert data["redis_healthy"] is False
-        assert data["django_healthy"] is True
-
-    def test_django_down_redis_up_is_degraded_not_ok(
-        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Symmetric regression guard for the other half of the old `or` logic."""
-        self._wire(monkeypatch, redis_ok=True, django_ok=False)
-        monkeypatch.setattr(settings, "GEMINI_API_KEY", "real-configured-key")
-
-        response = sync_client.get("/health/details")
-
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data["status"] == "degraded"
-        assert data["redis_healthy"] is True
-        assert data["django_healthy"] is False
-
-    def test_missing_gemini_key_is_degraded_even_with_dependencies_up(
-        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Gemini was never checked before this fix; an empty key must now degrade status."""
-        self._wire(monkeypatch, redis_ok=True, django_ok=True)
-        monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
-
-        response = sync_client.get("/health/details")
-
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data["status"] == "degraded"
-        assert data["redis_healthy"] is True
-        assert data["django_healthy"] is True
-        assert data["gemini_configured"] is False
-
-    def test_all_dependencies_down_is_degraded(
-        self, sync_client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Full outage still reports 'degraded' (never crashes, never reports 'ok')."""
-        self._wire(monkeypatch, redis_ok=False, django_ok=False)
-        monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
-
-        response = sync_client.get("/health/details")
-
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data["status"] == "degraded"
-        assert data["redis_healthy"] is False
-        assert data["django_healthy"] is False
-        assert data["gemini_configured"] is False
 
     def test_gemini_configured_field_present_in_openapi_schema(self, sync_client: TestClient) -> None:
         """The new field is part of the public HealthResponse contract, not an ad hoc key."""
@@ -172,14 +139,6 @@ class TestRootEndpoint:
         assert data.get("docs_url") == "/docs"
         assert data.get("health_url") == "/health"
 
-    @pytest.mark.asyncio
-    async def test_root_endpoint_async(self, async_client: httpx.AsyncClient) -> None:
-        """Verifies asynchronous GET / response."""
-        response = await async_client.get("/")
-        assert response.status_code == status.HTTP_200_OK
-        data = response.json()
-        assert data.get("docs_url") == "/docs"
-
 
 class TestDocsAndOpenAPI:
     """Test suite for Swagger documentation and OpenAPI specification generation."""
@@ -188,7 +147,8 @@ class TestDocsAndOpenAPI:
         """Verifies that Swagger UI HTML is served at /docs."""
         response = sync_client.get("/docs")
         assert response.status_code == status.HTTP_200_OK
-        assert "swagger-ui" in response.text.lower() or "html" in response.headers.get("content-type", "")
+        assert "swagger-ui" in response.text.lower()
+        assert "html" in response.headers.get("content-type", "")
 
     def test_openapi_json_schema(self, sync_client: TestClient) -> None:
         """Verifies that the OpenAPI JSON schema is generated correctly."""

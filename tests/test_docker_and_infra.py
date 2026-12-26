@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 from typing import Any
 import urllib.error
@@ -51,13 +52,18 @@ class TestDockerInfrastructure:
         assert "useradd" in dockerfile_content or "adduser" in dockerfile_content, (
             "Must create a non-root user"
         )
-        assert "USER appuser" in dockerfile_content, "Must switch to non-root user"
+        users = re.findall(r"(?m)^\s*USER\s+(\S+)", dockerfile_content)
+        assert users and users[-1] == "appuser", f"Final USER must be appuser, got {users!r}"
 
     def test_dockerfile_environment_and_port(self, dockerfile_content: str) -> None:
         """Ensures environment variables and dynamic port handling are properly configured."""
-        assert "PYTHONUNBUFFERED=1" in dockerfile_content, "PYTHONUNBUFFERED must be enabled"
-        assert "PORT" in dockerfile_content, "Must define or support PORT environment variable"
-        assert "EXPOSE 8000" in dockerfile_content, "Must expose default port 8000"
+        non_comment_lines = "\n".join(
+            line for line in dockerfile_content.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        assert "PYTHONUNBUFFERED=1" in non_comment_lines, "PYTHONUNBUFFERED must be enabled"
+        assert re.search(r"\bPORT=8000\b", non_comment_lines), "Must define PORT=8000 environment variable"
+        assert re.search(r"(?m)^\s*EXPOSE\s+8000\b", non_comment_lines), "Must expose default port 8000"
 
     def test_dockerfile_healthcheck_defined(self, dockerfile_content: str) -> None:
         """Ensures Dockerfile defines a container-level healthcheck."""
@@ -66,6 +72,11 @@ class TestDockerInfrastructure:
 
     def test_dockerignore_excludes_critical_paths(self, dockerignore_content: str) -> None:
         """Ensures .dockerignore prevents sensitive or unnecessary files from entering image."""
+        entries = {
+            line.strip().rstrip("/")
+            for line in dockerignore_content.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
         required_patterns = [
             ".git",
             "venv",
@@ -76,7 +87,7 @@ class TestDockerInfrastructure:
             "docs",
         ]
         for pattern in required_patterns:
-            assert pattern in dockerignore_content, f".dockerignore must exclude '{pattern}'"
+            assert pattern in entries, f".dockerignore must exclude '{pattern}'"
 
 
 # ==============================================================================
@@ -235,28 +246,32 @@ class TestKeepAliveScript:
         assert "Network/Connection Error" in (result.error_message or "")
 
     def test_execute_keep_alive_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Tests execute_keep_alive returns True when ping succeeds."""
-        monkeypatch.setattr(
-            "scripts.keep_alive.ping_endpoint",
-            lambda url, timeout: PingResult(
+        """Tests execute_keep_alive normalizes URL and returns True when ping succeeds."""
+        called_urls: list[str] = []
+
+        def mock_ping(url: str, timeout: float) -> PingResult:
+            called_urls.append(url)
+            return PingResult(
                 success=True,
                 status_code=200,
                 latency_ms=12.5,
                 response_data={"status": "ok"},
-            ),
-        )
+            )
 
-        success = execute_keep_alive("https://ai-agent-gateway.onrender.com", endpoint="/health")
+        monkeypatch.setattr("scripts.keep_alive.ping_endpoint", mock_ping)
+
+        success = execute_keep_alive("https://ai-agent-gateway.onrender.com/", endpoint="health")
         assert success is True
+        assert called_urls == ["https://ai-agent-gateway.onrender.com/health"]
 
     def test_execute_keep_alive_retry_and_succeed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Tests execute_keep_alive retries on transient error and succeeds."""
-        call_count = 0
+        """Tests execute_keep_alive retries on transient error with backoff and succeeds."""
+        called_urls: list[str] = []
+        sleep_calls: list[float] = []
 
         def mock_ping(url: str, timeout: float) -> PingResult:
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
+            called_urls.append(url)
+            if len(called_urls) == 1:
                 return PingResult(
                     success=False,
                     status_code=502,
@@ -272,38 +287,48 @@ class TestKeepAliveScript:
             )
 
         monkeypatch.setattr("scripts.keep_alive.ping_endpoint", mock_ping)
-        monkeypatch.setattr("time.sleep", lambda s: None)
+        monkeypatch.setattr("time.sleep", sleep_calls.append)
 
         success = execute_keep_alive(
             "https://ai-agent-gateway.onrender.com",
             endpoint="/ping",
             max_retries=3,
-            backoff_factor=1.0,
+            backoff_factor=2.0,
         )
         assert success is True
-        assert call_count == 2
+        assert called_urls == [
+            "https://ai-agent-gateway.onrender.com/ping",
+            "https://ai-agent-gateway.onrender.com/ping",
+        ]
+        assert sleep_calls == [1.0]
 
     def test_execute_keep_alive_all_retries_fail(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Tests execute_keep_alive returns False when all retries fail."""
-        monkeypatch.setattr(
-            "scripts.keep_alive.ping_endpoint",
-            lambda url, timeout: PingResult(
+        """Tests execute_keep_alive applies exponential backoff and returns False when retries exhaust."""
+        called_urls: list[str] = []
+        sleep_calls: list[float] = []
+
+        def mock_ping(url: str, timeout: float) -> PingResult:
+            called_urls.append(url)
+            return PingResult(
                 success=False,
                 status_code=500,
                 latency_ms=10.0,
                 response_data={},
                 error_message="Internal Server Error",
-            ),
-        )
-        monkeypatch.setattr("time.sleep", lambda s: None)
+            )
+
+        monkeypatch.setattr("scripts.keep_alive.ping_endpoint", mock_ping)
+        monkeypatch.setattr("time.sleep", sleep_calls.append)
 
         success = execute_keep_alive(
             "https://ai-agent-gateway.onrender.com",
             endpoint="/health",
-            max_retries=2,
-            backoff_factor=1.0,
+            max_retries=3,
+            backoff_factor=2.0,
         )
         assert success is False
+        assert called_urls == ["https://ai-agent-gateway.onrender.com/health"] * 3
+        assert sleep_calls == [1.0, 2.0]
 
 
 # ==============================================================================
@@ -331,8 +356,9 @@ class TestKeepAliveWorkflow:
         schedule = triggers.get("schedule", [])
         assert isinstance(schedule, list) and len(schedule) >= 1, "Must define cron schedule"
         cron_expr = schedule[0].get("cron", "")
-        assert "*/10" in cron_expr or "*/12" in cron_expr or "*/14" in cron_expr, (
-            "Cron expression must ping frequently enough to avoid 15m idle shutdown"
+        match = re.fullmatch(r"\*/(\d+)\s+\*\s+\*\s+\*\s+\*", cron_expr.strip())
+        assert match is not None and 1 <= int(match.group(1)) < 15, (
+            f"Cron expression must ping every <15 minutes, got {cron_expr!r}"
         )
 
         # Check workflow_dispatch

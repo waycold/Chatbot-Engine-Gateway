@@ -14,15 +14,20 @@ logger = logging.getLogger("ai_gateway.agent.ecommerce")
 # Common conversational stopwords in Spanish and English to filter out from product search queries
 STOPWORDS = {
     "hola", "buenas", "buenos", "dias", "días", "tardes", "noches", "saludos",
+    "hello", "hi", "hey", "greetings", "good", "morning", "afternoon", "evening",
     "me", "interesa", "interesan", "quisiera", "gustaria", "gustaría", "deseo",
+    "i", "want", "would", "like", "interested", "looking", "for",
     "el", "la", "los", "las", "un", "una", "unos", "unas",
-    "producto", "productos", "item", "items", "articulo", "artículo", "articulos", "artículos",
-    "servicio", "servicios", "curso", "cursos",
+    "the", "a", "an", "some",
+    "producto", "productos", "item", "items", "articulo", "artículo", "articulos", "artículos", "product", "products",
+    "servicio", "servicios", "curso", "cursos", "service", "services", "course", "courses",
     "precio", "precios", "costo", "costos", "valor", "valores", "cuanto", "cuánto", "cuesta", "cuestan",
-    "tienen", "tiene", "hay", "disponible", "disponibles", "disponibilidad", "stock",
-    "detalles", "detalle", "info", "información", "informacion", "características", "caracteristicas",
+    "price", "prices", "cost", "costs", "how", "much",
+    "tienen", "tiene", "hay", "disponible", "disponibles", "disponibilidad", "stock", "available", "availability",
+    "detalles", "detalle", "info", "información", "informacion", "características", "caracteristicas", "details", "information", "features",
     "sobre", "de", "del", "en", "para", "por", "favor", "que", "qué", "y", "o", "a", "al", "con",
-    "ver", "consultar", "comprar", "adquirir", "contratar", "saber", "mas", "más",
+    "about", "of", "in", "to", "please", "what", "and", "or", "with",
+    "ver", "consultar", "comprar", "adquirir", "contratar", "saber", "mas", "más", "see", "check", "buy", "purchase", "know", "more",
 }
 
 
@@ -66,12 +71,12 @@ class EcommerceAgent(BaseAgent):
     def extract_search_terms(self, message: str) -> list[str]:
         """Extracts candidate product names and keywords from conversational user queries.
 
-        Handles quotes, prefix patterns ('producto ...', 'curso ...'), price tags ('($49.99)'),
+        Handles quotes, prefix patterns ('product ...', 'curso ...'), price tags ('($49.99)'),
         and filters conversational noise.
         """
         candidates: list[str] = []
 
-        # 1. Detect text inside quotation marks: "Producto", 'Producto', “Producto”, «Producto»
+        # 1. Detect text inside quotation marks: "Product", 'Product', “Product”, «Product»
         quoted_matches = re.findall(r'["\'“«]([^"\'”»]+)["\'”»]', message)
         for match in quoted_matches:
             cleaned = match.strip()
@@ -81,11 +86,14 @@ class EcommerceAgent(BaseAgent):
                 candidates.append(cleaned)
 
         # Conversational prefixes to strip from beginning of captured pattern
-        LEADING_STOPWORDS = {"de", "del", "el", "la", "los", "las", "un", "una", "en", "para", "sobre", "que", "y"}
+        LEADING_STOPWORDS = {
+            "de", "del", "el", "la", "los", "las", "un", "una", "en", "para", "sobre", "que", "y",
+            "of", "the", "a", "an", "in", "for", "about", "and", "to",
+        }
 
-        # 2. Detect common intent phrases: e.g., 'me interesa el producto X', 'curso de X'
+        # 2. Detect common intent phrases in Spanish and English: e.g., 'me interesa el producto X', 'course about X'
         pattern_matches = re.findall(
-            r'(?:producto|curso|servicio|articulo|artículo|sobre|interesa|precio de|stock de)\s+([^?.!,;\n]+)',
+            r'(?:producto|product|curso|course|servicio|service|articulo|artículo|item|sobre|about|interesa|interested in|precio de|price of|stock de|stock of)\s+([^?.!,;\n]+)',
             message,
             re.IGNORECASE,
         )
@@ -214,7 +222,7 @@ class EcommerceAgent(BaseAgent):
 
             # 3. If user inquires about reviews or ratings, query reviews summary
             msg_lower = request.message.lower()
-            if any(k in msg_lower for k in ["reseña", "reseñas", "review", "reviews", "calificación", "calificacion", "opinión", "opiniones", "estrellas"]):
+            if any(k in msg_lower for k in ["reseña", "reseñas", "review", "reviews", "calificación", "calificacion", "rating", "ratings", "opinión", "opiniones", "feedback", "estrellas", "stars"]):
                 reviews_data = await self.django_service.get_customer_reviews_summary(user_token=request.user_token)
                 context_blocks.append(f"[Customer Reviews & Ratings Summary]:\n{json.dumps(reviews_data, ensure_ascii=False, indent=2)}")
                 if isinstance(reviews_data, dict) and reviews_data.get("status") == "degraded":

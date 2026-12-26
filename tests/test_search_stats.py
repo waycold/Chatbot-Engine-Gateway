@@ -8,40 +8,26 @@ each outcome (vector success / lexical degradation / total failure), and that co
 readable from `GET /api/v1/internal/search/stats`, gated by the same internal secret as
 the embeddings router.
 """
-from typing import Any, Generator
+from typing import Any
 
+import httpx
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from app.services import catalog_search
 from app.services.catalog_search import (
     get_search_outcome_stats,
     semantic_catalog_search_with_fallback,
 )
-from tests.conftest import FailingEmbeddingService, StubEmbeddingService
-from tests.test_catalog_search import (
+from tests.conftest import (
+    FailingEmbeddingService,
     HealthyDjangoService,
+    StubEmbeddingService,
     TotallyDownDjangoService,
 )
 
 STATS_URL = f"{settings.API_V1_STR}/internal/search/stats"
-
-
-@pytest.fixture(autouse=True)
-def _reset_search_outcome_counters() -> Generator[None, None, None]:
-    """Isolates every test in this module from counts left over by any other test.
-
-    The counter is deliberately real module-level state (not a fixture-injected double),
-    since that is exactly what production increments — so isolation here comes from
-    swapping in a fresh dict around each test, not from reaching into the production
-    counting logic.
-    """
-    original = catalog_search._SEARCH_OUTCOME_COUNTS
-    catalog_search._SEARCH_OUTCOME_COUNTS = {"vector_success": 0, "lexical_degraded": 0, "error": 0}
-    yield
-    catalog_search._SEARCH_OUTCOME_COUNTS = original
 
 
 # ==============================================================================
@@ -180,16 +166,19 @@ class TestSearchOutcomeCounter:
 class TestSearchStatsEndpoint:
     """Verifies the internal endpoint reflects the counter and reuses the shared auth."""
 
-    def test_requires_internal_secret(self, sync_client: TestClient) -> None:
-        """No `X-Internal-Secret` header at all must be rejected, mirroring the embeddings router."""
-        response = sync_client.get(STATS_URL)
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
-
-    def test_rejects_wrong_internal_secret(
-        self, sync_client: TestClient, invalid_internal_headers: dict[str, str]
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"X-Internal-Secret": "incorrect-wrong-secret"},
+        ],
+        ids=["missing-secret", "wrong-secret"],
+    )
+    def test_requires_valid_internal_secret(
+        self, sync_client: TestClient, headers: dict[str, str],
     ) -> None:
-        """A wrong secret must be rejected exactly like every other internal route."""
-        response = sync_client.get(STATS_URL, headers=invalid_internal_headers)
+        """Missing or wrong `X-Internal-Secret` must be rejected like every other internal route."""
+        response = sync_client.get(STATS_URL, headers=headers)
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
     def test_reports_zero_counts_before_any_search(
@@ -208,7 +197,7 @@ class TestSearchStatsEndpoint:
     @pytest.mark.asyncio
     async def test_endpoint_reflects_forced_degradations(
         self,
-        sync_client: TestClient,
+        async_client: httpx.AsyncClient,
         valid_internal_headers: dict[str, str],
         mock_embedding_service: StubEmbeddingService,
         failing_django_service: Any,
@@ -228,7 +217,7 @@ class TestSearchStatsEndpoint:
             )
             assert result["status"] == "degraded"
 
-        response = sync_client.get(STATS_URL, headers=valid_internal_headers)
+        response = await async_client.get(STATS_URL, headers=valid_internal_headers)
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert data["lexical_degraded"] == degradation_count

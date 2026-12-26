@@ -22,52 +22,52 @@
       id: 'portfolio',
       name: 'Portfolio Agent',
       icon: '💼',
-      role: 'Proyectos & CV',
-      desc: 'Experiencia profesional, arquitectura, proyectos y stack técnico',
+      role: 'Projects & CV',
+      desc: 'Professional experience, architecture, projects, and tech stack',
       starters: [
-        '¿Cuáles son los proyectos más destacados?',
-        '¿Qué stack tecnológico y herramientas dominas?',
-        '¿Cómo está estructurado este microservicio de IA?',
-        'Explica la experiencia en arquitecturas escalables'
+        'What are the most notable projects?',
+        'What tech stack and tools do you specialize in?',
+        'How is this AI microservice structured?',
+        'Explain your experience in scalable architectures'
       ]
     },
     ecommerce: {
       id: 'ecommerce',
       name: 'E-commerce Agent',
       icon: '🛍️',
-      role: 'Catálogo & Ventas',
-      desc: 'Búsqueda de productos, recomendaciones personalizadas y cotizaciones',
+      role: 'Catalog & Sales',
+      desc: 'Product search, custom recommendations, and quotes',
       starters: [
-        '¿Qué productos o servicios recomendados tienes?',
-        'Cotizar un desarrollo de software a medida',
-        '¿Cuáles son los métodos de pago y tiempos de entrega?',
-        'Recomiéndame una solución para comercio electrónico'
+        'What recommended products or services do you offer?',
+        'Quote custom software development',
+        'What are the payment methods and delivery times?',
+        'Recommend an e-commerce solution'
       ]
     },
     analytics: {
       id: 'analytics',
       name: 'Analytics Agent',
       icon: '📊',
-      role: 'Métricas & KPIs',
-      desc: 'Métricas de rendimiento, análisis de datos e informes ejecutivos',
+      role: 'Metrics & KPIs',
+      desc: 'Performance metrics, data analytics, and executive reports',
       starters: [
-        'Resumen de métricas de rendimiento del microservicio',
-        '¿Cómo se optimiza la latencia en streaming de LLM?',
-        'Generar informe sobre uso de tokens y tasa de aciertos en caché',
-        'Explicar el pipeline de observabilidad y métricas'
+        'Microservice performance metrics summary',
+        'How is LLM streaming latency optimized?',
+        'Generate report on token usage and cache hit rate',
+        'Explain the metrics and observability pipeline'
       ]
     },
     general: {
       id: 'general',
       name: 'General Assistant',
       icon: '⚡',
-      role: 'Asistente Multi-Agente',
-      desc: 'Orquestación general, consultas abiertas y asistencia integral',
+      role: 'Multi-Agent Assistant',
+      desc: 'General orchestration, open inquiries, and comprehensive assistance',
       starters: [
-        '¿Qué agentes están disponibles y qué función cumple cada uno?',
-        '¿Cómo funciona la memoria de conversación con Redis?',
-        'Ayúdame a redactar un resumen técnico del gateway',
-        '¿Cómo integrar este widget en un monolito Django?'
+        'What agents are available and what is each one for?',
+        'How does conversation memory work with Redis?',
+        'Help me write a technical overview of the gateway',
+        'How do I embed this widget into a Django monolith?'
       ]
     }
   };
@@ -224,7 +224,7 @@
                   <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                   <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                 </svg>
-                <span class="copy-text">Copiar</span>
+                <span class="copy-text">Copy</span>
               </button>
             </div>
             <pre><code class="language-${block.lang}">${escapedCode}</code></pre>
@@ -1144,7 +1144,7 @@
       const dot = this.shadowRoot.querySelector('.status-indicator-dot');
       if (dot) {
         dot.className = 'status-indicator-dot checking';
-        dot.title = 'Comprobando conexión con el Gateway...';
+        dot.title = 'Checking connection to Gateway...';
       }
 
       try {
@@ -1154,7 +1154,7 @@
           this.isConnected = true;
           if (dot) {
             dot.className = 'status-indicator-dot online';
-            dot.title = `Conectado: ${data.app_name || 'AI Gateway'} (${data.version || 'v0.1.0'})`;
+            dot.title = `Connected: ${data.app_name || 'AI Gateway'} (${data.version || 'v0.1.0'})`;
           }
         } else {
           throw new Error(`HTTP ${res.status}`);
@@ -1163,7 +1163,7 @@
         this.isConnected = false;
         if (dot) {
           dot.className = 'status-indicator-dot offline';
-          dot.title = 'Sin conexión con el Gateway de IA (' + this.apiUrl + ')';
+          dot.title = 'No connection to AI Gateway (' + this.apiUrl + ')';
         }
       }
     }
@@ -1181,7 +1181,7 @@
             
             <!-- Window Header -->
             <div class="window-header">
-              <div class="header-agent-info" id="agent-selector-btn" title="Cambiar agente de IA">
+              <div class="header-agent-info" id="agent-selector-btn" title="Change AI agent">
                 <div class="agent-avatar-badge" id="header-avatar">${agent.icon}</div>
                 <div class="agent-title-box">
                   <div class="agent-title-row">
@@ -1209,13 +1209,13 @@
 
               <!-- Header Controls -->
               <div class="header-controls">
-                <span class="status-indicator-dot checking" title="Verificando conexión"></span>
-                <button type="button" class="btn-header-action" id="btn-clear-chat" title="Limpiar y Nueva Sesión">
+                <span class="status-indicator-dot checking" title="Verifying connection"></span>
+                <button type="button" class="btn-header-action" id="btn-clear-chat" title="Clear and New Session">
                   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
                   </svg>
                 </button>
-                <button type="button" class="btn-header-action" id="btn-minimize-window" title="Minimizar">
+                <button type="button" class="btn-header-action" id="btn-minimize-window" title="Minimize">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M18 6L6 18M6 6l12 12"/>
                   </svg>
@@ -1241,7 +1241,7 @@
                 <textarea
                   class="widget-textarea"
                   id="widget-input"
-                  placeholder="Escribe un mensaje... (Enter para enviar)"
+                  placeholder="Type a message... (Enter to send)"
                   rows="1"
                   maxlength="3000"
                 ></textarea>
@@ -1263,14 +1263,14 @@
 
               <div class="footer-credits">
                 <span>AI Gateway • Streaming SSE</span>
-                <span class="session-indicator" id="footer-sess-btn" title="Session ID en sessionStorage">${this.sessionId.substring(0, 14)}...</span>
+                <span class="session-indicator" id="footer-sess-btn" title="Session ID in sessionStorage">${this.sessionId.substring(0, 14)}...</span>
               </div>
             </div>
 
           </div>
 
           <!-- Floating Trigger Button (FAB) -->
-          <div class="widget-fab" id="widget-fab" role="button" aria-label="Abrir asistente de IA">
+          <div class="widget-fab" id="widget-fab" role="button" aria-label="Open AI assistant">
             <span class="fab-pulse-badge" id="fab-pulse"></span>
             <svg class="fab-icon-chat" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
@@ -1361,7 +1361,7 @@
 
       // Clear chat
       clearBtn.addEventListener('click', () => {
-        if (confirm('¿Deseas reiniciar la conversación y generar una nueva sesión?')) {
+        if (confirm('Do you want to reset the conversation and generate a new session?')) {
           this.clearSession();
         }
       });
@@ -1386,7 +1386,7 @@
               const label = copyBtn.querySelector('.copy-text');
               if (label) {
                 const old = label.textContent;
-                label.textContent = '¡Copiado!';
+                label.textContent = 'Copied!';
                 setTimeout(() => label.textContent = old, 2000);
               }
             });
@@ -1579,7 +1579,7 @@
         typingIndicator.style.display = 'none';
 
         if (!response.ok) {
-          throw new Error(`Error en servidor: HTTP ${response.status}`);
+          throw new Error(`Server error: HTTP ${response.status}`);
         }
 
         // Check if response is stream
@@ -1624,12 +1624,12 @@
           }
 
           // Clean final render without cursor
-          bubble.innerHTML = MarkdownRenderer.render(accumulatedText || 'Respuesta completada.');
+          bubble.innerHTML = MarkdownRenderer.render(accumulatedText || 'Response completed.');
           assistantMsg.content = accumulatedText;
         } else {
           // Standard JSON fallback
           const data = await response.json();
-          const replyText = data.message || 'Respuesta recibida.';
+          const replyText = data.message || 'Response received.';
           assistantMsg.content = replyText;
           bubble.innerHTML = MarkdownRenderer.render(replyText);
         }
@@ -1637,9 +1637,9 @@
       } catch (err) {
         typingIndicator.style.display = 'none';
         if (err.name === 'AbortError') {
-          bubble.innerHTML = MarkdownRenderer.render(assistantMsg.content || '*Generación detenida por el usuario.*');
+          bubble.innerHTML = MarkdownRenderer.render(assistantMsg.content || '*Generation stopped by user.*');
         } else {
-          const errMsg = `⚠️ **Error de conexión**: ${err.message}. Asegúrate de que el backend de FastAPI esté corriendo en \`${this.apiUrl}\`.`;
+          const errMsg = `⚠️ **Connection error**: ${err.message}. Ensure the FastAPI backend is running at \`${this.apiUrl}\`.`;
           assistantMsg.content = errMsg;
           bubble.innerHTML = MarkdownRenderer.render(errMsg);
         }

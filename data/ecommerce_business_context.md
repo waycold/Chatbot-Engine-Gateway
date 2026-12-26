@@ -29,7 +29,7 @@
 
 ## 3. Shipping & Logistics
 
-- **Currency:** All shipping amounts are in [ARS / USD - Especificar tu moneda local].
+- **Currency:** All shipping amounts are in USD.
 - **Flat Shipping Rates:**
   - **Domestic:** $500 flat rate.
   - **International:** $2,500 flat rate (determined automatically by the country set in the user profile).
@@ -70,4 +70,4 @@
 - **Cancellations, Returns & Refunds:** All sales are final. We do not accept returns, exchanges, order cancellations, or refund requests once an order is placed.
 - **Tone Instruction for Policies:** When communicating the absence of refunds, tax invoices, or human agents, maintain a polite, clear, and professional tone without apologizing excessively or making false commitments.
 
-[Language Note: This documentation is in English, but you must reply in the user's preferred language (e.g., Spanish).]
+[Language Note: This documentation is in English; reply in English by default or match the user's language.]

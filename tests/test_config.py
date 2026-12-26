@@ -52,55 +52,39 @@ class TestProductionReadinessValidation:
             Settings(_env_file=None, **_production_kwargs(GEMINI_API_KEY=""))
         assert "GEMINI_API_KEY" in str(exc_info.value)
 
-    def test_production_default_django_backend_url_raises(self) -> None:
-        """Leaving DJANGO_BACKEND_URL at its localhost default in production must fail fast."""
+    @pytest.mark.parametrize(
+        "overrides,expected_field",
+        [
+            ({"DJANGO_BACKEND_URL": "http://localhost:8000"}, "DJANGO_BACKEND_URL"),
+            ({"DJANGO_BACKEND_URL": ""}, "DJANGO_BACKEND_URL"),
+            ({"DJANGO_BACKEND_URL": "http://127.0.0.1:8000"}, "DJANGO_BACKEND_URL"),
+            ({"DJANGO_BACKEND_URL": "http://[::1]:8000"}, "DJANGO_BACKEND_URL"),
+            ({"REDIS_URL": "redis://localhost:6379/0"}, "REDIS_URL"),
+            ({"REDIS_URL": "redis://127.0.0.1:6379/0"}, "REDIS_URL"),
+            ({"BACKEND_CORS_ORIGINS": []}, "BACKEND_CORS_ORIGINS"),
+            (
+                {"BACKEND_CORS_ORIGINS": Settings.model_fields["BACKEND_CORS_ORIGINS"].default_factory()},
+                "BACKEND_CORS_ORIGINS",
+            ),
+        ],
+        ids=[
+            "django-localhost",
+            "django-empty",
+            "django-loopback-ip",
+            "django-loopback-ipv6",
+            "redis-localhost",
+            "redis-loopback-ip",
+            "cors-empty",
+            "cors-localhost-default",
+        ],
+    )
+    def test_production_rejects_invalid_or_loopback_field(
+        self, overrides: dict[str, Any], expected_field: str,
+    ) -> None:
+        """Production must fail fast on empty or loopback-only values for required services."""
         with pytest.raises(ValidationError) as exc_info:
-            Settings(_env_file=None, **_production_kwargs(DJANGO_BACKEND_URL="http://localhost:8000"))
-        assert "DJANGO_BACKEND_URL" in str(exc_info.value)
-
-    def test_production_empty_django_backend_url_raises(self) -> None:
-        """An explicitly empty DJANGO_BACKEND_URL in production must fail fast."""
-        with pytest.raises(ValidationError) as exc_info:
-            Settings(_env_file=None, **_production_kwargs(DJANGO_BACKEND_URL=""))
-        assert "DJANGO_BACKEND_URL" in str(exc_info.value)
-
-    def test_production_default_redis_url_raises(self) -> None:
-        """Leaving REDIS_URL at its localhost default in production must fail fast."""
-        with pytest.raises(ValidationError) as exc_info:
-            Settings(_env_file=None, **_production_kwargs(REDIS_URL="redis://localhost:6379/0"))
-        assert "REDIS_URL" in str(exc_info.value)
-
-    def test_production_loopback_ip_form_of_django_backend_url_raises(self) -> None:
-        """The `127.0.0.1` form of the dev default -- the exact value this repo's own
-        `.env` ships for local dev -- must be caught too, not just the literal
-        `localhost` default string. (Found by an adversarial review of the first
-        version of this validator, which only did string-equality against the field's
-        one literal default and silently accepted this equally-broken value.)"""
-        with pytest.raises(ValidationError) as exc_info:
-            Settings(_env_file=None, **_production_kwargs(DJANGO_BACKEND_URL="http://127.0.0.1:8000"))
-        assert "DJANGO_BACKEND_URL" in str(exc_info.value)
-
-    def test_production_loopback_ip_form_of_redis_url_raises(self) -> None:
-        """Same loopback-host check for REDIS_URL's `127.0.0.1` form."""
-        with pytest.raises(ValidationError) as exc_info:
-            Settings(_env_file=None, **_production_kwargs(REDIS_URL="redis://127.0.0.1:6379/0"))
-        assert "REDIS_URL" in str(exc_info.value)
-
-    def test_production_empty_cors_origins_raises(self) -> None:
-        """An empty BACKEND_CORS_ORIGINS list in production must fail fast."""
-        with pytest.raises(ValidationError) as exc_info:
-            Settings(_env_file=None, **_production_kwargs(BACKEND_CORS_ORIGINS=[]))
-        assert "BACKEND_CORS_ORIGINS" in str(exc_info.value)
-
-    def test_production_cors_origins_left_at_localhost_default_raises(self) -> None:
-        """Simply never setting BACKEND_CORS_ORIGINS in production leaves it at its
-        own non-empty localhost-only Field default -- the original validator only
-        checked for a literal empty list and silently missed this. (Found by the same
-        adversarial review as the DJANGO_BACKEND_URL/REDIS_URL loopback-IP gaps above.)"""
-        localhost_default = Settings.model_fields["BACKEND_CORS_ORIGINS"].default_factory()
-        with pytest.raises(ValidationError) as exc_info:
-            Settings(_env_file=None, **_production_kwargs(BACKEND_CORS_ORIGINS=localhost_default))
-        assert "BACKEND_CORS_ORIGINS" in str(exc_info.value)
+            Settings(_env_file=None, **_production_kwargs(**overrides))
+        assert expected_field in str(exc_info.value)
 
     def test_production_reports_every_broken_field_at_once(self) -> None:
         """Multiple simultaneous misconfigurations should all surface in one error,
@@ -123,42 +107,23 @@ class TestProductionReadinessValidation:
 class TestNonProductionEnvironmentsUnaffected:
     """Development/staging/test must keep working exactly as today, defaults and all."""
 
-    def test_development_with_bare_defaults_constructs_fine(self) -> None:
+    @pytest.mark.parametrize("environment", ["development", "staging", "testing"])
+    def test_non_production_with_bare_defaults_constructs_fine(self, environment: str) -> None:
         # DJANGO_BACKEND_URL/REDIS_URL are passed explicitly at their bare field
         # defaults (rather than left unset) so this test is not at the mercy of the
-        # ambient DJANGO_BACKEND_URL/REDIS_URL env vars tests/conftest.py pins for the
-        # rest of the suite -- the point here is that a literal localhost default is
-        # fine outside production, which those pinned test values would not exercise.
+        # ambient env vars pinned in tests/conftest.py.
         settings = Settings(
             _env_file=None,
-            ENVIRONMENT="development",
+            ENVIRONMENT=environment,
             GEMINI_API_KEY="",
             DJANGO_BACKEND_URL=Settings.model_fields["DJANGO_BACKEND_URL"].default,
             REDIS_URL=Settings.model_fields["REDIS_URL"].default,
             BACKEND_CORS_ORIGINS=[],
-            INTERNAL_API_SECRET="dev-secret",
+            INTERNAL_API_SECRET=f"{environment}-secret",
         )
-        assert settings.ENVIRONMENT == "development"
+        assert settings.ENVIRONMENT == environment
         assert settings.DJANGO_BACKEND_URL == "http://localhost:8000"
         assert settings.REDIS_URL == "redis://localhost:6379/0"
-
-    def test_staging_with_bare_defaults_constructs_fine(self) -> None:
-        settings = Settings(
-            _env_file=None,
-            ENVIRONMENT="staging",
-            GEMINI_API_KEY="",
-            INTERNAL_API_SECRET="staging-secret",
-        )
-        assert settings.ENVIRONMENT == "staging"
-
-    def test_test_environment_with_bare_defaults_constructs_fine(self) -> None:
-        settings = Settings(
-            _env_file=None,
-            ENVIRONMENT="testing",
-            GEMINI_API_KEY="",
-            INTERNAL_API_SECRET="test-secret",
-        )
-        assert settings.ENVIRONMENT == "testing"
 
     def test_live_test_suite_settings_singleton_is_itself_valid(self) -> None:
         """The actual `settings` singleton this whole suite runs against must already
@@ -167,5 +132,44 @@ class TestNonProductionEnvironmentsUnaffected:
         from app.core.config import settings
 
         assert settings.ENVIRONMENT == "testing"
-        # Constructing it again from the pinned test env vars must not raise.
-        Settings()
+        rebuilt = Settings(_env_file=None)
+        assert rebuilt.ENVIRONMENT == "testing"
+
+
+class TestConfigParsersAndDefaults:
+    """Covers CORS assembly, GEMINI_API_KEY normalization, and ENABLE_MOCK_FALLBACK default."""
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ('["https://a.com/"]', ["https://a.com"]),
+            ("https://a.com/, https://b.com", ["https://a.com", "https://b.com"]),
+            ("[bad", ["[bad"]),
+            (None, []),
+        ],
+        ids=["json-list", "csv", "malformed-json", "none"],
+    )
+    def test_assemble_cors_origins(self, raw: Any, expected: list[str]) -> None:
+        assert Settings.assemble_cors_origins(raw) == expected
+
+    def test_clean_gemini_api_key_strips_quotes_and_falls_back(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        assert Settings.clean_gemini_api_key('  "AIza-test"  ') == "AIza-test"
+
+        monkeypatch.setenv("GOOGLE_API_KEY", "AIza-from-google-env")
+        for alt in ("GEMINI_KEY", "GOOGLE_GENAI_API_KEY"):
+            monkeypatch.delenv(alt, raising=False)
+        assert Settings.clean_gemini_api_key("") == "AIza-from-google-env"
+
+    def test_default_enable_mock_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("ENABLE_MOCK_FALLBACK", raising=False)
+
+        prod = Settings(_env_file=None, **_production_kwargs())
+        assert prod.ENABLE_MOCK_FALLBACK is False
+
+        dev = Settings(_env_file=None, **_production_kwargs(ENVIRONMENT="development"))
+        assert dev.ENABLE_MOCK_FALLBACK is True
+
+        prod_override = Settings(_env_file=None, **_production_kwargs(ENABLE_MOCK_FALLBACK=True))
+        assert prod_override.ENABLE_MOCK_FALLBACK is True

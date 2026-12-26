@@ -114,7 +114,7 @@ def _texts_from_object(obj: Any) -> list[str]:
         description = str(obj.get("description") or obj.get("text") or "").strip()
         if not (title or description):
             return []
-        parts = [part for part in (title, f"Categoría: {category}" if category else "", description) if part]
+        parts = [part for part in (title, f"Category: {category}" if category else "", description) if part]
         return [". ".join(parts).strip()]
 
     return []
@@ -138,7 +138,7 @@ def load_samples(file_path: str, limit: int) -> list[str]:
     """
     resolved = resolve_path(file_path)
     if not resolved.is_file():
-        raise FileNotFoundError(f"No se encontró el archivo de muestras: '{file_path}' ({resolved}).")
+        raise FileNotFoundError(f"Sample file not found: '{file_path}' ({resolved}).")
 
     raw = resolved.read_text(encoding="utf-8")
     texts: list[str] = []
@@ -172,7 +172,7 @@ def load_samples(file_path: str, limit: int) -> list[str]:
 
     texts = [text for text in texts if text.strip()]
     if not texts:
-        raise ValueError(f"El archivo '{resolved}' no contiene textos utilizables.")
+        raise ValueError(f"File '{resolved}' contains no usable texts.")
 
     return texts[: max(1, limit)]
 
@@ -234,7 +234,7 @@ def count_tokens(client: Any, model: str, text: str) -> Optional[int]:
     try:
         result = client.models.count_tokens(model=model, contents=text)
     except Exception as exc:
-        print(f"  [warn] count_tokens falló para una muestra: {exc}", file=sys.stderr)
+        print(f"  [warn] count_tokens failed for sample: {exc}", file=sys.stderr)
         return None
 
     total = getattr(result, "total_tokens", None)
@@ -254,7 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="calibrate_token_ratio.py",
         description=(
-            "Measures the chars-per-token ratio of real Spanish catalog text with the "
+            "Measures the chars-per-token ratio of real catalog text with the "
             "Gemini tokenizer and recommends a value for EMBEDDING_FALLBACK_MAX_CHARS. "
             "Calibration tool: run it manually, write the number into app/core/config.py, "
             "and never call it on the hot path."
@@ -302,8 +302,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if not GENAI_AVAILABLE:
         print(
-            "El SDK 'google-genai' no está instalado, así que no hay tokenizador real "
-            "disponible.\nInstálelo con: pip install google-genai",
+            "The 'google-genai' SDK is not installed, so no real tokenizer is "
+            "available.\nInstall it with: pip install google-genai",
             file=sys.stderr,
         )
         return 2
@@ -311,9 +311,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     api_key = resolve_api_key()
     if not api_key:
         print(
-            "No hay una GEMINI_API_KEY real configurada (se revisaron GEMINI_API_KEY, "
-            "GOOGLE_API_KEY, GEMINI_KEY y GOOGLE_GENAI_API_KEY).\n"
-            "Exporte una clave válida antes de calibrar: export GEMINI_API_KEY=...",
+            "No real GEMINI_API_KEY is configured (checked GEMINI_API_KEY, "
+            "GOOGLE_API_KEY, GEMINI_KEY, and GOOGLE_GENAI_API_KEY).\n"
+            "Export a valid key before calibrating: export GEMINI_API_KEY=...",
             file=sys.stderr,
         )
         return 2
@@ -327,12 +327,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         client = genai.Client(api_key=api_key)
     except Exception as exc:
-        print(f"No se pudo inicializar el cliente de Google GenAI: {exc}", file=sys.stderr)
+        print(f"Could not initialize Google GenAI client: {exc}", file=sys.stderr)
         return 2
 
-    print(f"Fuente : {resolve_path(args.file)}")
-    print(f"Modelo : {args.model}")
-    print(f"Muestras: {len(samples)}\n")
+    print(f"Source : {resolve_path(args.file)}")
+    print(f"Model  : {args.model}")
+    print(f"Samples: {len(samples)}\n")
     print(f"{'#':>3}  {'chars':>7}  {'tokens':>7}  {'chars/token':>12}")
     print("-" * 36)
 
@@ -340,7 +340,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     for index, text in enumerate(samples, start=1):
         tokens = count_tokens(client, args.model, text)
         if not tokens:
-            print(f"{index:>3}  {len(text):>7}  {'n/d':>7}  {'n/d':>12}")
+            print(f"{index:>3}  {len(text):>7}  {'n/a':>7}  {'n/a':>12}")
             continue
         ratio = len(text) / tokens
         ratios.append(ratio)
@@ -348,7 +348,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if not ratios:
         print(
-            "\nNinguna muestra pudo medirse; no hay datos para recomendar un límite.",
+            "\nNo samples could be measured; no data to recommend a limit.",
             file=sys.stderr,
         )
         return 1
@@ -358,19 +358,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     p10_ratio = percentile(ratios, 0.10)
     recommended = int(math.floor(FALLBACK_MODEL_TOKEN_LIMIT * p10_ratio))
 
-    print("\nAgregados (chars/token)")
-    print(f"  media    : {mean_ratio:.3f}")
-    print(f"  mediana  : {median_ratio:.3f}")
+    print("\nAggregates (chars/token)")
+    print(f"  mean     : {mean_ratio:.3f}")
+    print(f"  median   : {median_ratio:.3f}")
     print(f"  p10      : {p10_ratio:.3f}")
-    print(f"  mínimo   : {min(ratios):.3f}")
-    print(f"  máximo   : {max(ratios):.3f}")
+    print(f"  min      : {min(ratios):.3f}")
+    print(f"  max      : {max(ratios):.3f}")
 
-    print(f"\nRecomendación: EMBEDDING_FALLBACK_MAX_CHARS = {recommended}")
+    print(f"\nRecommendation: EMBEDDING_FALLBACK_MAX_CHARS = {recommended}")
     print(
         f"  = floor({FALLBACK_MODEL_TOKEN_LIMIT} tokens x {p10_ratio:.3f} chars/token). "
-        "Se usa el percentil 10 y no la media porque un tope de truncado debe aguantar "
-        "el texto MÁS denso del catálogo, no el promedio: dimensionarlo con la media "
-        "deja que la mitad de los productos supere el límite de tokens del modelo."
+        "The 10th percentile is used rather than the mean because a truncation cap must handle "
+        "the densest text in the catalog, not the average: sizing by the mean allows "
+        "half the products to exceed the model's token limit."
     )
     return 0
 

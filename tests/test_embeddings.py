@@ -355,3 +355,69 @@ class TestEmbeddingServiceWiring:
         """Protects the index contract shared with `upsert_embedding`'s dimension guard."""
         assert get_embedding_service().dimensions == settings.EMBEDDING_DIMENSIONS
         assert len(deterministic_vector()) == settings.EMBEDDING_DIMENSIONS
+
+
+# ==============================================================================
+# Retries & bare TimeoutError handling
+# ==============================================================================
+
+class TestEmbeddingRetries:
+    """Covers intra-model retry behavior and non-transient fail-fast fallback."""
+
+    @pytest.mark.asyncio
+    async def test_retries_transient_error_and_bare_timeout_before_succeeding(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Bare TimeoutError() and 503 errors are retried with backoff before succeeding."""
+        embed_mock = AsyncMock(
+            side_effect=[
+                TimeoutError(),
+                Exception("503 Service Unavailable"),
+                MockEmbeddingResponse(),
+            ]
+        )
+        mock_sleep = AsyncMock()
+        monkeypatch.setattr("app.services.embeddings.asyncio.sleep", mock_sleep)
+
+        service = EmbeddingService(api_key="AIzaSyA1234567890abcdefghijklmnopqrstuv")
+        service.max_retries = 3
+        mock_client = MagicMock()
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        mock_client.aio.models.embed_content = embed_mock
+        service._client = mock_client
+
+        vector = await service.embed_query("fastapi microservicios")
+
+        assert len(vector) == EMBEDDING_DIM
+        assert embed_mock.await_count == 3
+        assert mock_sleep.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_non_transient_error_fails_fast_without_sleeping_and_falls_back(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A 400 error skips intra-model retries and L2-normalizes the fallback vector."""
+        fallback_raw = [3.0, 4.0] + [0.0] * (EMBEDDING_DIM - 2)
+        embed_mock = AsyncMock(
+            side_effect=[
+                Exception("400 INVALID_ARGUMENT"),
+                MockEmbeddingResponse(fallback_raw),
+            ]
+        )
+        mock_sleep = AsyncMock()
+        monkeypatch.setattr("app.services.embeddings.asyncio.sleep", mock_sleep)
+
+        service = EmbeddingService(api_key="AIzaSyA1234567890abcdefghijklmnopqrstuv")
+        mock_client = MagicMock()
+        mock_client.aio = MagicMock()
+        mock_client.aio.models = MagicMock()
+        mock_client.aio.models.embed_content = embed_mock
+        service._client = mock_client
+
+        vector = await service.embed_query("consulta")
+
+        mock_sleep.assert_not_called()
+        assert embed_mock.await_count == 2
+        assert vector[0] == pytest.approx(0.6)
+        assert vector[1] == pytest.approx(0.8)

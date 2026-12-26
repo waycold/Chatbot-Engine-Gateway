@@ -18,17 +18,17 @@ SQL_SANDBOX_TOOL_NAME = "execute_raw_sql_sandbox"
 ANALYTICS_TOOL_DECLARATIONS = [
     {
         "name": "query_sales_analytics",
-        "description": "Consulta métricas de ventas agregadas, ingresos totales, costos, ganancias brutas y márgenes % agrupados por dimensión.",
+        "description": "Queries aggregated sales metrics, total revenue, costs, gross profit, and margin % grouped by dimension.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "date_from": {
                     "type": "STRING",
-                    "description": "Fecha de inicio en formato YYYY-MM-DD (opcional)",
+                    "description": "Start date in YYYY-MM-DD format (optional)",
                 },
                 "date_to": {
                     "type": "STRING",
-                    "description": "Fecha de fin en formato YYYY-MM-DD (opcional)",
+                    "description": "End date in YYYY-MM-DD format (optional)",
                 },
                 # TODO(hallazgo-D, diagnostico-plan-agentes-multi-agente.md): this enum has no
                 # "product" option, so no combination of tool calls can literally answer a
@@ -38,7 +38,7 @@ ANALYTICS_TOOL_DECLARATIONS = [
                 # in the Subagente 3 report for the two options under evaluation.
                 "dimension": {
                     "type": "STRING",
-                    "description": "Dimensión de agrupación: 'category', 'brand', 'supplier', 'payment_method', 'country', 'day', 'week', 'month', 'quarter'",
+                    "description": "Grouping dimension: 'category', 'brand', 'supplier', 'payment_method', 'country', 'day', 'week', 'month', 'quarter'",
                     "enum": ["category", "brand", "supplier", "payment_method", "country", "day", "week", "month", "quarter"],
                 },
             },
@@ -46,18 +46,18 @@ ANALYTICS_TOOL_DECLARATIONS = [
     },
     {
         "name": "get_inventory_health",
-        "description": "Consulta el estado de salud del inventario, stock crítico, productos agotados, valorización y velocidad de agotamiento (Runout Rate a 30 días).",
+        "description": "Queries inventory health status, critical stock, out of stock items, valuation, and 30-day runout velocity.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "status_filter": {
                     "type": "STRING",
-                    "description": "Filtro de estado: 'all', 'critical', 'out_of_stock', 'healthy'",
+                    "description": "Status filter: 'all', 'critical', 'out_of_stock', 'healthy'",
                     "enum": ["all", "critical", "out_of_stock", "healthy"],
                 },
                 "limit": {
                     "type": "INTEGER",
-                    "description": "Cantidad máxima de productos a listar (máximo 50)",
+                    "description": "Maximum number of products to list (max 50)",
                 },
             },
         },
@@ -69,39 +69,39 @@ ANALYTICS_TOOL_DECLARATIONS = [
     # the escalation ticket in the Subagente 3 report for the two options under evaluation.
     {
         "name": "get_product_profitability",
-        "description": "Calcula y consulta el ranking de rentabilidad y margen bruto % (((Ventas - Costos)/Ventas)*100) por producto o categoría. Acepta filtros de fecha para acotar el análisis a un periodo específico (mes, trimestre, año).",
+        "description": "Calculates and queries profitability ranking and gross margin % (((Sales - Costs)/Sales)*100) by product or category. Accepts date filters to narrow down analysis to a specific period (month, quarter, year).",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "group_by": {
                     "type": "STRING",
-                    "description": "Agrupación: 'product', 'category', 'brand', 'supplier'",
+                    "description": "Grouping: 'product', 'category', 'brand', 'supplier'",
                     "enum": ["product", "category", "brand", "supplier"],
                 },
                 "limit": {
                     "type": "INTEGER",
-                    "description": "Cantidad máxima de elementos en el ranking",
+                    "description": "Maximum items in ranking",
                 },
                 "date_from": {
                     "type": "STRING",
-                    "description": "Fecha de inicio en formato YYYY-MM-DD (opcional). Usa cuando el usuario pida datos de un periodo concreto.",
+                    "description": "Start date in YYYY-MM-DD format (optional). Use when user asks for a specific period.",
                 },
                 "date_to": {
                     "type": "STRING",
-                    "description": "Fecha de fin en formato YYYY-MM-DD (opcional). Usa cuando el usuario pida datos de un periodo concreto.",
+                    "description": "End date in YYYY-MM-DD format (optional). Use when user asks for a specific period.",
                 },
             },
         },
     },
     {
         "name": "get_funnel_and_cart_metrics",
-        "description": "Obtiene métricas de conversión del funnel de ventas, tasa de abandono de carritos, productos más abandonados y ROI de cupones.",
+        "description": "Retrieves sales funnel conversion metrics, cart abandonment rates, top abandoned products, and coupon ROI.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "timeframe": {
                     "type": "STRING",
-                    "description": "Ventana temporal de análisis: '7d', '30d', '90d'",
+                    "description": "Analysis time window: '7d', '30d', '90d'",
                     "enum": ["7d", "30d", "90d"],
                 },
             },
@@ -109,17 +109,17 @@ ANALYTICS_TOOL_DECLARATIONS = [
     },
     {
         "name": "get_customer_reviews_summary",
-        "description": "Obtiene el resumen de reseñas de clientes, rating promedio (1-5 estrellas), distribución de satisfacción y feedback crítico.",
+        "description": "Retrieves customer reviews summary, average rating (1-5 stars), satisfaction distribution, and critical feedback.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "product_id": {
                     "type": "STRING",
-                    "description": "ID del producto para filtrar reseñas (opcional, por defecto 'all')",
+                    "description": "Product ID to filter reviews (optional, default 'all')",
                 },
                 "sentiment": {
                     "type": "STRING",
-                    "description": "Filtro de sentimiento: 'all', 'positive', 'critical', 'negative'",
+                    "description": "Sentiment filter: 'all', 'positive', 'critical', 'negative'",
                     "enum": ["all", "positive", "critical", "negative"],
                 },
             },
@@ -127,13 +127,13 @@ ANALYTICS_TOOL_DECLARATIONS = [
     },
     {
         "name": "get_customer_segmentation",
-        "description": "Consulta la segmentación de clientes mediante análisis RFM (VIPs, En Riesgo >60d, Nuevos <30d), Customer LTV y geolocalización.",
+        "description": "Queries customer segmentation via RFM analysis (VIPs, At-Risk >60d, New <30d), Customer LTV, and geolocation.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "segment": {
                     "type": "STRING",
-                    "description": "Segmento objetivo: 'all', 'vip', 'at_risk', 'new', 'churned'",
+                    "description": "Target segment: 'all', 'vip', 'at_risk', 'new', 'churned'",
                     "enum": ["all", "vip", "at_risk", "new", "churned"],
                 },
             },
@@ -144,17 +144,17 @@ ANALYTICS_TOOL_DECLARATIONS = [
     # metadata filters: catalog retrieval is an e-commerce concern, not an analytics one.
     {
         "name": "execute_raw_sql_sandbox",
-        "description": "Ejecuta de forma segura una consulta SQL de solo lectura (SELECT) en la base de datos analítica con límite de 50 filas.",
+        "description": "Safely executes a read-only (SELECT) SQL query in the analytics database with a 50-row limit.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "sql_query": {
                     "type": "STRING",
-                    "description": "Consulta SQL (únicamente sentencias SELECT)",
+                    "description": "SQL query (SELECT statements only)",
                 },
                 "max_rows": {
                     "type": "INTEGER",
-                    "description": "Límite de filas a retornar (máximo 50)",
+                    "description": "Row return limit (max 50)",
                 },
             },
             "required": ["sql_query"],
@@ -169,42 +169,41 @@ CATALOG_RAG_TOOL_DECLARATIONS = [
     {
         "name": "semantic_catalog_search",
         "description": (
-            "Busca productos en el catálogo por similitud semántica (significado, no solo coincidencia "
-            "de palabras) combinada con filtros duros de metadatos (precio, categoría, marca, stock). "
-            "Úsala cuando el usuario describa en lenguaje natural lo que quiere en lugar de nombrar un "
-            "producto exacto. Reemplaza a la búsqueda por palabras clave: prefiérela siempre para "
-            "intenciones difusas o aproximadas."
+            "Searches products in the catalog using semantic similarity (meaning, not just keyword "
+            "matching) combined with hard metadata filters (price, category, brand, stock). "
+            "Use when the user describes what they want in natural language instead of naming an "
+            "exact product. Replaces keyword search: always prefer for fuzzy or conceptual intents."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "query": {
                     "type": "STRING",
-                    "description": "Texto tal como lo expresó el usuario, sin traducir ni resumir.",
+                    "description": "Text exactly as expressed by user, without translating or summarizing.",
                 },
                 "top_k": {
                     "type": "INTEGER",
-                    "description": "Máximo de resultados. Default 8, máximo 20.",
+                    "description": "Maximum results. Default 8, max 20.",
                 },
                 "min_price": {
                     "type": "NUMBER",
-                    "description": "Precio mínimo inclusive para acotar los resultados.",
+                    "description": "Inclusive minimum price to filter results.",
                 },
                 "max_price": {
                     "type": "NUMBER",
-                    "description": "Precio máximo inclusive para acotar los resultados.",
+                    "description": "Inclusive maximum price to filter results.",
                 },
                 "category": {
                     "type": "STRING",
-                    "description": "Nombre EXACTO de categoría, de list_catalog_facets. Nunca inventar uno.",
+                    "description": "EXACT category name from list_catalog_facets. Never fabricate one.",
                 },
                 "brand": {
                     "type": "STRING",
-                    "description": "Nombre EXACTO de marca, de list_catalog_facets.",
+                    "description": "EXACT brand name from list_catalog_facets.",
                 },
                 "in_stock_only": {
                     "type": "BOOLEAN",
-                    "description": "Si es true, excluye productos sin stock. Default true.",
+                    "description": "When true, excludes out of stock products. Default true.",
                 },
             },
             "required": ["query"],
@@ -213,22 +212,22 @@ CATALOG_RAG_TOOL_DECLARATIONS = [
     {
         "name": "check_stock_and_price",
         "description": (
-            "Devuelve el stock y el precio EXACTOS y actuales leídos directamente de la base de datos en "
-            "el momento de la consulta. Úsala SIEMPRE antes de confirmar disponibilidad o precio, incluso "
-            "si esos datos ya aparecieron en semantic_catalog_search, porque pueden haber cambiado. "
-            "Nunca inventes ni supongas stock o precio."
+            "Returns EXACT, real-time stock and price read directly from the database at query "
+            "time. ALWAYS use before confirming availability or price, even if those data points "
+            "already appeared in semantic_catalog_search, because they may have changed. "
+            "Never invent or guess stock or price."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "item_ids": {
                     "type": "ARRAY",
-                    "description": "Lista de IDs numéricos de productos a verificar.",
+                    "description": "List of numeric product IDs to verify.",
                     "items": {"type": "INTEGER"},
                 },
                 "slugs": {
                     "type": "ARRAY",
-                    "description": "Lista de slugs de productos a verificar.",
+                    "description": "List of product slugs to verify.",
                     "items": {"type": "STRING"},
                 },
             },
@@ -238,20 +237,20 @@ CATALOG_RAG_TOOL_DECLARATIONS = [
     {
         "name": "find_similar_products",
         "description": (
-            "Dado un producto, devuelve otros semánticamente cercanos, ordenados por proximidad "
-            "vectorial. Úsala para pedidos del tipo 'algo parecido a X' o para cross-sell una vez que "
-            "el interés del cliente por un producto ya está confirmado."
+            "Given a product, returns semantically similar items ordered by vector proximity. "
+            "Use for queries like 'something like X' or for cross-selling once customer interest "
+            "in a product is confirmed."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "item_id": {
                     "type": "INTEGER",
-                    "description": "ID numérico del producto de referencia.",
+                    "description": "Numeric ID of the reference product.",
                 },
                 "top_k": {
                     "type": "INTEGER",
-                    "description": "Default 5, máximo 15.",
+                    "description": "Default 5, max 15.",
                 },
                 "exclude_out_of_stock": {
                     "type": "BOOLEAN",
@@ -264,16 +263,16 @@ CATALOG_RAG_TOOL_DECLARATIONS = [
     {
         "name": "list_catalog_facets",
         "description": (
-            "Devuelve los valores válidos de categoría y/o marca existentes en la base de datos. Úsala "
-            "ANTES de filtrar semantic_catalog_search por categoría o marca, para no inventar nunca un "
-            "nombre que no existe en la base de datos."
+            "Returns valid category and/or brand values currently in the database. Use "
+            "BEFORE filtering semantic_catalog_search by category or brand, to never invent a "
+            "name that does not exist in the database."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "facet": {
                     "type": "STRING",
-                    "description": "Faceta a listar: 'category', 'brand' o 'both'.",
+                    "description": "Facet to list: 'category', 'brand' or 'both'.",
                     "enum": ["category", "brand", "both"],
                 },
             },
@@ -286,27 +285,27 @@ CATALOG_RAG_TOOL_DECLARATIONS = [
 # what a given agent is ALLOWED to call — see `execute_tool(allowed_tools=...)`.
 ALL_TOOL_DECLARATIONS = [*ANALYTICS_TOOL_DECLARATIONS, *CATALOG_RAG_TOOL_DECLARATIONS]
 
-# Human-readable Spanish labels surfaced to the end user as SSE progress events while a
+# Human-readable labels surfaced to the end user as SSE progress events while a
 # chained tool call is running (a warm chain takes 4-7s, a cold one far longer).
 TOOL_PROGRESS_LABELS: dict[str, str] = {
-    "query_sales_analytics": "Consultando métricas de ventas...",
-    "get_inventory_health": "Revisando el estado del inventario...",
-    "get_product_profitability": "Calculando márgenes y rentabilidad...",
-    "get_funnel_and_cart_metrics": "Analizando el embudo de conversión...",
-    "get_customer_reviews_summary": "Resumiendo reseñas de clientes...",
-    "get_customer_segmentation": "Segmentando clientes (RFM)...",
-    SQL_SANDBOX_TOOL_NAME: "Ejecutando consulta SQL de solo lectura...",
-    "semantic_catalog_search": "Buscando en el catálogo...",
-    "check_stock_and_price": "Verificando stock y precio...",
-    "find_similar_products": "Buscando productos similares...",
-    "list_catalog_facets": "Consultando categorías y marcas...",
+    "query_sales_analytics": "Querying sales metrics...",
+    "get_inventory_health": "Checking inventory health...",
+    "get_product_profitability": "Calculating margins and profitability...",
+    "get_funnel_and_cart_metrics": "Analyzing conversion funnel...",
+    "get_customer_reviews_summary": "Summarizing customer reviews...",
+    "get_customer_segmentation": "Segmenting customers (RFM)...",
+    SQL_SANDBOX_TOOL_NAME: "Executing read-only SQL query...",
+    "semantic_catalog_search": "Searching catalog...",
+    "check_stock_and_price": "Verifying stock and price...",
+    "find_similar_products": "Finding similar products...",
+    "list_catalog_facets": "Retrieving categories and brands...",
 }
 
-DEFAULT_TOOL_PROGRESS_LABEL = "Consultando datos..."
+DEFAULT_TOOL_PROGRESS_LABEL = "Querying data..."
 
 
 def get_tool_label(tool_name: str) -> str:
-    """Returns the Spanish progress label displayed while a tool runs.
+    """Returns the progress label displayed while a tool runs.
 
     Args:
         tool_name: The declared tool name identifier.
@@ -370,7 +369,7 @@ async def execute_tool(
         return {
             "status": "error",
             "blocked": True,
-            "error": f"La herramienta '{tool_name}' no está habilitada para este agente.",
+            "error": f"Tool '{tool_name}' is not enabled for this agent.",
         }
 
     django_service = get_django_api_service()

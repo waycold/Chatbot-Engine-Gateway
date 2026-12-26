@@ -46,6 +46,7 @@ class TestClassifyIntentAnalyticsRouting:
         [
             "What are the top 5 best-selling products?",
             "top 5 productos con más ventas",
+            "top 5 productos más vendidos",
             "margin by category",
             "márgenes por categoría",
             "customer RFM",
@@ -64,10 +65,6 @@ class TestClassifyIntentAnalyticsRouting:
         analytics win any tie, not just an outright majority.
         """
         assert dispatcher.classify_intent("revenue de mis productos") == "analytics"
-
-    def test_top_n_productos_mas_vendidos_routes_to_analytics(self, dispatcher: AgentDispatcher) -> None:
-        """The canonical Spanish "best sellers" ranking phrasing from causa raíz D/A2."""
-        assert dispatcher.classify_intent("top 5 productos más vendidos") == "analytics"
 
 
 # ==============================================================================
@@ -98,7 +95,7 @@ class TestClassifyIntentEcommerceRouting:
             "Where do you ship?",
         ],
     )
-    def test_shipping_only_phrasing_currently_misroutes(self, dispatcher: AgentDispatcher, message: str) -> None:
+    def test_shipping_only_phrasing_routes_to_ecommerce(self, dispatcher: AgentDispatcher, message: str) -> None:
         """Regression test for the gap Subagente 4 found: shipping-only phrasing with no
         price/stock word previously scored 0-0 and fell through to "portfolio". Fixed by
         adding shipping/delivery terms (EN/ES) to ECOMMERCE_KEYWORDS in dispatcher.py.

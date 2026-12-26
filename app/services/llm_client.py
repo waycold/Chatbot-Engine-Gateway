@@ -127,6 +127,8 @@ class LLMClientService:
 
     def _is_transient_error(self, exc: Exception) -> bool:
         """Determines if an exception is a transient error eligible for retry with backoff."""
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+            return True
         err_str = str(exc).lower()
         transient_indicators = [
             "high demand",
@@ -722,17 +724,17 @@ class LLMClientService:
         # Case 1: GEMINI_API_KEY is truly not configured
         if not self._is_api_key_configured():
             return (
-                f"[Simulated GenAI Response] El Gateway ha procesado tu consulta: "
-                f"'{prompt_preview}...'. Configura GEMINI_API_KEY en .env para respuestas en vivo de Gemini."
+                f"[Simulated GenAI Response] The Gateway has processed your query: "
+                f"'{prompt_preview}...'. Configure GEMINI_API_KEY in .env for live Gemini responses."
             )
 
         # Case 2: GEMINI_API_KEY is configured, but upstream provider encountered transient errors/outage
         logger.info("Generating professional resilience fallback for query: '%s'", prompt_preview)
         return (
-            f"[AI Agent Gateway] Gracias por tu mensaje. El servicio de IA está procesando solicitudes en "
-            f"modo de contingencia temporal debido a alta demanda o latencia en el proveedor. "
-            f"Hemos recibido tu consulta: '{prompt_preview}...'. Si requieres asistencia inmediata, "
-            f"puedes reintentar en unos instantes o consultar las secciones de portafolio y catálogo."
+            f"[AI Agent Gateway] Thank you for your message. The AI service is processing requests in "
+            f"temporary contingency mode due to high demand or provider latency. "
+            f"We have received your query: '{prompt_preview}...'. If you require immediate assistance, "
+            f"please retry in a few moments or explore the portfolio and catalog sections."
         )
 
 
