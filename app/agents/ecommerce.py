@@ -2,10 +2,10 @@
 import json
 import logging
 import re
-from typing import Any, AsyncGenerator, Optional
+from typing import Any, AsyncGenerator
+
 from app.agents.base import NO_TOOLS_HALLUCINATION_GUARDRAIL, BaseAgent, EventSink
 from app.agents.tools import CATALOG_RAG_TOOL_DECLARATIONS
-from app.core.config import settings
 from app.schemas.payload import ChatRequest, ChatResponse
 from app.services.knowledge_base import KnowledgeBaseService, get_knowledge_base_service
 
@@ -18,14 +18,20 @@ STOPWORDS = {
     "me", "interesa", "interesan", "quisiera", "gustaria", "gustaría", "deseo",
     "i", "want", "would", "like", "interested", "looking", "for",
     "el", "la", "los", "las", "un", "una", "unos", "unas",
-    "the", "a", "an", "some",
+    "the", "a", "an", "some", "any",
+    "dime", "decime", "algun", "algún", "alguno", "alguna", "algunos", "algunas",
+    "muestrame", "muéstrame", "mostrar", "top",
+    "barato", "baratos", "barata", "baratas",
+    "economico", "económico", "economicos", "económicos",
+    "categoria", "categoría", "cual", "cuál", "cuales", "cuáles",
+    "show", "tell", "cheapest", "category",
     "producto", "productos", "item", "items", "articulo", "artículo", "articulos", "artículos", "product", "products",
     "servicio", "servicios", "curso", "cursos", "service", "services", "course", "courses",
     "precio", "precios", "costo", "costos", "valor", "valores", "cuanto", "cuánto", "cuesta", "cuestan",
     "price", "prices", "cost", "costs", "how", "much",
     "tienen", "tiene", "hay", "disponible", "disponibles", "disponibilidad", "stock", "available", "availability",
     "detalles", "detalle", "info", "información", "informacion", "características", "caracteristicas", "details", "information", "features",
-    "sobre", "de", "del", "en", "para", "por", "favor", "que", "qué", "y", "o", "a", "al", "con",
+    "sobre", "de", "del", "en", "para", "por", "favor", "que", "qué", "y", "o", "al", "con",
     "about", "of", "in", "to", "please", "what", "and", "or", "with",
     "ver", "consultar", "comprar", "adquirir", "contratar", "saber", "mas", "más", "see", "check", "buy", "purchase", "know", "more",
 }
@@ -47,7 +53,7 @@ class EcommerceAgent(BaseAgent):
     def __init__(
         self,
         agent_id: str = "ecommerce",
-        knowledge_service: Optional[KnowledgeBaseService] = None,
+        knowledge_service: KnowledgeBaseService | None = None,
     ) -> None:
         super().__init__(
             agent_id=agent_id,
@@ -169,10 +175,14 @@ class EcommerceAgent(BaseAgent):
             "3. FACETS BEFORE FILTERING: Call `list_catalog_facets` BEFORE filtering "
             "`semantic_catalog_search` by `category` or `brand`, and use EXACTLY the values it "
             "returns. Never invent a category or brand that does not exist in the database.\n"
-            "4. CATALOG EMPTY & ANTI-FABRICATION: If the catalog is empty, unreachable, or a requested product is not found, you MUST state directly and transparently that the product is not found or that the catalog is currently unavailable. Never fabricate products, prices, specifications, or stock."
+            "4. CATALOG & POLICIES UNAVAILABLE — ANTI-FABRICATION: If the catalog or business policies "
+            "are empty, unavailable, or could not be fetched (e.g. `[Business Policies Status]: unavailable` "
+            "or a catalog connection error), apologize clearly and state that you could not connect to "
+            "retrieve that information right now. NEVER fabricate products, prices, stock, shipping "
+            "rates, payment methods, or refund policies."
         )
 
-    async def get_context_augmentation(self, request: ChatRequest) -> Optional[str]:
+    async def get_context_augmentation(self, request: ChatRequest) -> str | None:
         """Loads Markdown business context and queries live Django database catalog.
 
         Behaviour of the eager grounding blocks is unchanged. A machine-readable
@@ -183,13 +193,24 @@ class EcommerceAgent(BaseAgent):
         context_blocks: list[str] = []
         degradation_reasons: list[str] = []
 
-        # 1. Load Business Context & Policies from Markdown knowledge base
+        # 1. Load Business Context & Policies from external Django policies endpoint
         try:
             business_context = await self.knowledge_base_service.get_ecommerce_context()
             if business_context:
                 context_blocks.append(f"[Business Context & Policies]:\n{business_context}")
+            else:
+                context_blocks.append(
+                    "[Business Policies Status]: unavailable — could not connect to retrieve "
+                    "store policies. If the user asks about shipping, payments, coupons, or "
+                    "refunds, apologize and state that you could not connect to retrieve store "
+                    "policies right now. Do NOT fabricate policies."
+                )
         except Exception as exc:
-            logger.warning("Error loading business context from knowledge base: %s", exc)
+            logger.warning("Error loading external business policies: %s", exc)
+            context_blocks.append(
+                "[Business Policies Status]: unavailable — could not connect to retrieve "
+                "store policies. Apologize and do NOT fabricate policies."
+            )
 
         # 2. Query Live Catalog from Django database/API
         try:
@@ -208,9 +229,11 @@ class EcommerceAgent(BaseAgent):
             if not products:
                 products = await self.django_service.search_catalog(query=request.message, limit=5)
 
-            # Stage 3: If still empty, fetch representative/featured catalog for complete grounding
-            # ONLY when mock fallback is enabled and no specific search terms were requested
-            if not products and settings.ENABLE_MOCK_FALLBACK and not search_candidates:
+            # Stage 3: If still empty, fetch representative/featured catalog from live Django.
+            # `search_catalog(query=None, limit=6)` queries real Django first and only uses
+            # mock data when Django fails AND `ENABLE_MOCK_FALLBACK` is True (returning `[]`
+            # safely in production when `ENABLE_MOCK_FALLBACK` is False).
+            if not products:
                 logger.info("No direct catalog match; fetching representative catalog for grounding.")
                 products = await self.django_service.search_catalog(query=None, limit=6)
 
@@ -264,7 +287,7 @@ class EcommerceAgent(BaseAgent):
         self,
         request: ChatRequest,
         *,
-        event_sink: Optional[EventSink] = None,
+        event_sink: EventSink | None = None,
     ) -> AsyncGenerator[str, None]:
         """Processes a chat request and yields SSE chunk tokens.
 

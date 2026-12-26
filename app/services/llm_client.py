@@ -719,23 +719,24 @@ class LLMClientService:
         system_instruction: Optional[str] = None,
         error_context: Optional[Exception] = None,
     ) -> str:
-        """Provides accurate, contextual fallback response distinguishing unconfigured key vs upstream error."""
-        prompt_preview = str(contents)[:120]
+        """Provides a clean fallback apology distinguishing unconfigured key vs upstream error.
 
+        Never leaks raw internal `contents` dicts (e.g. `str(contents)[:120]`) into the
+        user-facing response.
+        """
         # Case 1: GEMINI_API_KEY is truly not configured
         if not self._is_api_key_configured():
             return (
-                f"[Simulated GenAI Response] The Gateway has processed your query: "
-                f"'{prompt_preview}...'. Configure GEMINI_API_KEY in .env for live Gemini responses."
+                "[Simulated GenAI Response] Sorry, the AI service is not configured yet "
+                "to process live requests. Configure GEMINI_API_KEY in .env for live responses."
             )
 
         # Case 2: GEMINI_API_KEY is configured, but upstream provider encountered transient errors/outage
-        logger.info("Generating professional resilience fallback for query: '%s'", prompt_preview)
+        logger.info("Generating clean resilience fallback (error=%s)", error_context)
         return (
-            f"[AI Agent Gateway] Thank you for your message. The AI service is processing requests in "
-            f"temporary contingency mode due to high demand or provider latency. "
-            f"We have received your query: '{prompt_preview}...'. If you require immediate assistance, "
-            f"please retry in a few moments or explore the portfolio and catalog sections."
+            "[AI Agent Gateway] Sorry, we could not connect to the AI service right now "
+            "(temporary contingency mode due to high demand or provider latency). "
+            "Please try again in a few moments."
         )
 
 

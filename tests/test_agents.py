@@ -221,8 +221,12 @@ class TestEcommerceProductExtractionAndHybridContext:
 
     @pytest.mark.asyncio
     async def test_ecommerce_context_augmentation_with_hybrid_grounding(self) -> None:
-        """Verifies that context augmentation generates structured hybrid context (Business Context + Database Grounding)."""
-        agent = EcommerceAgent()
+        """Verifies that context augmentation generates structured hybrid context (External Policies + Database Grounding)."""
+        class _StubKnowledgeBase:
+            async def get_ecommerce_context(self) -> str:
+                return "# Store Policies\nAll sales are final."
+
+        agent = EcommerceAgent(knowledge_service=_StubKnowledgeBase())
         req = ChatRequest(
             agent_id="ecommerce",
             session_id="sess_ecom_01",
@@ -231,6 +235,7 @@ class TestEcommerceProductExtractionAndHybridContext:
         context = await agent.get_context_augmentation(req)
         assert context is not None
         assert "Business Context & Policies" in context
+        assert "All sales are final." in context
         assert "Live Catalog / Database Grounding" in context
         assert "DevOps Consulting" in context
 
@@ -644,12 +649,11 @@ class TestPortfolioAgent:
     async def test_portfolio_agent_context_augmentation_success(self) -> None:
         from app.agents.portfolio import PortfolioAgent
 
-        class _StubDjango:
-            async def get_portfolio_data(self) -> dict[str, Any]:
-                return {"name": "Facundo", "skills": ["Python", "FastAPI"]}
+        class _StubKnowledgeBase:
+            async def get_portfolio_context(self) -> str:
+                return "# Facundo\nSkills: Python, FastAPI"
 
-        agent = PortfolioAgent()
-        agent.django_service = _StubDjango()
+        agent = PortfolioAgent(knowledge_service=_StubKnowledgeBase())
         req = ChatRequest(agent_id="portfolio", session_id="s_port", message="Contame de vos")
         context = await agent.get_context_augmentation(req)
 
@@ -658,17 +662,16 @@ class TestPortfolioAgent:
         assert "Python" in context
 
     @pytest.mark.asyncio
-    async def test_portfolio_agent_context_augmentation_returns_none_on_error(self) -> None:
-        from app.agents.portfolio import PortfolioAgent
+    async def test_portfolio_agent_context_augmentation_returns_unavailable_on_error(self) -> None:
+        from app.agents.portfolio import PORTFOLIO_UNAVAILABLE_CONTEXT, PortfolioAgent
 
-        class _FailingDjango:
-            async def get_portfolio_data(self) -> dict[str, Any]:
-                raise RuntimeError("django down")
+        class _FailingKnowledgeBase:
+            async def get_portfolio_context(self) -> str:
+                raise RuntimeError("knowledge base unavailable")
 
-        agent = PortfolioAgent()
-        agent.django_service = _FailingDjango()
+        agent = PortfolioAgent(knowledge_service=_FailingKnowledgeBase())
         req = ChatRequest(agent_id="portfolio", session_id="s_port_err", message="Contame de vos")
-        assert await agent.get_context_augmentation(req) is None
+        assert await agent.get_context_augmentation(req) == PORTFOLIO_UNAVAILABLE_CONTEXT
 
 
 class TestToolHelpers:
