@@ -279,6 +279,27 @@ CATALOG_RAG_TOOL_DECLARATIONS = [
             "required": ["facet"],
         },
     },
+    {
+        "name": "get_product_reviews",
+        "description": (
+            "Returns public customer ratings, review count, rating distribution, and review "
+            "highlights for a specific product or the store overall (never internal staff alerts)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "product_id": {
+                    "type": "STRING",
+                    "description": "Product ID to filter reviews (optional, default 'all')",
+                },
+                "sentiment": {
+                    "type": "STRING",
+                    "description": "Sentiment filter: 'all', 'positive', 'critical', 'negative'",
+                    "enum": ["all", "positive", "critical", "negative"],
+                },
+            },
+        },
+    },
 ]
 
 # Full catalogue of dispatchable tools. Note this is the union of what EXISTS, never of
@@ -299,6 +320,7 @@ TOOL_PROGRESS_LABELS: dict[str, str] = {
     "check_stock_and_price": "Verifying stock and price...",
     "find_similar_products": "Finding similar products...",
     "list_catalog_facets": "Retrieving categories and brands...",
+    "get_product_reviews": "Checking product reviews...",
 }
 
 DEFAULT_TOOL_PROGRESS_LABEL = "Querying data..."
@@ -412,6 +434,16 @@ async def execute_tool(
                 sentiment=tool_args.get("sentiment", "all"),
                 user_token=user_token,
             )
+
+        elif tool_name == "get_product_reviews":
+            raw = await django_service.get_customer_reviews_summary(
+                product_id=tool_args.get("product_id"),
+                sentiment=tool_args.get("sentiment", "all"),
+                user_token=None,
+            )
+            if isinstance(raw, dict):
+                return {k: v for k, v in raw.items() if k != "critical_alerts"}
+            return raw
 
         elif tool_name == "get_customer_segmentation":
             return await django_service.get_customer_segmentation(

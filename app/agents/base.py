@@ -17,14 +17,27 @@ except ImportError:
     genai_types = None  # type: ignore
     GENAI_TYPES_AVAILABLE = False
 
-from app.agents.tools import execute_tool, get_tool_label
+from app.agents.tools import SQL_SANDBOX_TOOL_NAME, execute_tool, get_tool_label
 from app.core.config import settings
 from app.schemas.payload import AgentInfo, ChatRequest, ChatResponse
-from app.services.django_api import DjangoAPIService, get_django_api_service
+from app.services.django_api import DjangoAPIService
 from app.services.llm_client import LLMClientService, get_llm_service
 from app.services.memory import RedisMemoryService, get_memory_service
 
 logger = logging.getLogger("ai_gateway.agent.base")
+
+# Tools whose return payloads may include untrusted user-generated text (e.g. customer
+# reviews). Once any of these runs inside a tool loop turn, privileged tools such as
+# `execute_raw_sql_sandbox` are revoked for the remainder of that turn to break the
+# Indirect Prompt Injection -> SQL pivot ("lethal trifecta").
+UNTRUSTED_CONTENT_TOOLS: frozenset[str] = frozenset({"get_customer_reviews_summary"})
+
+# Matches external Markdown images (`![alt](https://...)` or protocol-relative `//...`)
+# that could silently exfiltrate context via browser GET requests when rendered.
+_EXTERNAL_MARKDOWN_IMAGE_PATTERN = re.compile(
+    r"!\[[^\]]*\]\(\s*(?:https?:|//)[^)]+\)",
+    re.IGNORECASE,
+)
 
 # Matches any literal tool-payload fence marker (with or without a nonce) so untrusted
 # content cannot forge, close, or reopen the boundary that wraps it.
@@ -172,7 +185,7 @@ class BaseAgent(ABC):
         self.capabilities = capabilities or []
         self.llm_service = llm_service or get_llm_service()
         self.memory_service = memory_service or get_memory_service()
-        self.django_service = django_service or get_django_api_service()
+        self.django_service: Optional[DjangoAPIService] = django_service
 
     def get_info(self) -> AgentInfo:
         """Returns the metadata descriptor for this agent."""
@@ -341,9 +354,10 @@ class BaseAgent(ABC):
         if not declarations:
             return "", tool_trace
 
-        allowed_tools = await self.get_allowed_tool_names(request)
-        # Gemini SDK tool shape: a list of tool objects, each wrapping declarations.
-        tools_payload: list[dict[str, Any]] = [{"function_declarations": declarations}]
+        allowed_tools = set(await self.get_allowed_tool_names(request))
+        # Work on per-turn copies so mid-turn taint revocation never mutates shared schemas.
+        working_declarations = list(declarations)
+        tools_payload: list[dict[str, Any]] = [{"function_declarations": working_declarations}]
         working_contents: list[Any] = list(contents)
         max_iterations = max(1, int(settings.MAX_TOOL_ITERATIONS))
 
@@ -444,6 +458,18 @@ class BaseAgent(ABC):
                     })
 
                     structured_results.append((tool_name, result))
+                    if tool_name in UNTRUSTED_CONTENT_TOOLS and (
+                        SQL_SANDBOX_TOOL_NAME in allowed_tools
+                        or any(d.get("name") == SQL_SANDBOX_TOOL_NAME for d in working_declarations)
+                    ):
+                        allowed_tools.discard(SQL_SANDBOX_TOOL_NAME)
+                        working_declarations = [
+                            d for d in working_declarations if d.get("name") != SQL_SANDBOX_TOOL_NAME
+                        ]
+                        tools_payload = [{"function_declarations": working_declarations}]
+                        logger.warning(
+                            "Revoked SQL sandbox for remainder of turn after reading untrusted review content."
+                        )
                     response_parts.append({
                         "function_response": {"name": tool_name, "response": result},
                     })
@@ -643,6 +669,7 @@ class BaseAgent(ABC):
 
         cleaned = _FENCE_MARKER_PATTERN.sub("", text)
         cleaned = _INTERNAL_NOTICE_BLOCK_PATTERN.sub("", cleaned)
+        cleaned = _EXTERNAL_MARKDOWN_IMAGE_PATTERN.sub("", cleaned)
         if cleaned != text:
             cleaned = _TRAILING_SEPARATOR_AFTER_LEAK_PATTERN.sub("", cleaned).lstrip()
         return cleaned

@@ -23,7 +23,8 @@ class PortfolioAgent(BaseAgent):
     """Specialized AI Agent handling inquiries regarding professional CV,
 
     experience, technical skills, architecture projects, and contact information.
-    Strictly independent of the E-Commerce and Analytics/BI domains.
+    Strictly independent of the E-Commerce and Analytics/BI domains, and
+    decoupled from ``DjangoAPIService`` (``self.django_service is None``).
     """
 
     def __init__(

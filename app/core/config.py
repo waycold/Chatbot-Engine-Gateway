@@ -164,6 +164,10 @@ class Settings(BaseSettings):
         default=900.0,
         description="TTL in seconds for caching store policies fetched from Django (default 15 min)",
     )
+    CATALOG_FACETS_TTL_SECONDS: float = Field(
+        default=600.0,
+        description="In-process TTL in seconds for cached catalog facets (categories and brands).",
+    )
     CONTEXT_FETCH_TIMEOUT_SECONDS: float = Field(
         default=5.0,
         description="HTTP timeout in seconds when fetching external static context",

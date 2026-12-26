@@ -18,11 +18,12 @@ logger = logging.getLogger("ai_gateway.django_api")
 # Shared catalog fixture
 # ==============================================================================
 # Every development fallback in this module reads its products from
-# `data/catalog_fixture.json`, the single source of truth shared with the Django
-# team. Nothing here may hand-invent a product any more, and above all nothing may
-# derive a `slug`: the chat widget builds links as `/product/<slug>/`, so a guessed
-# slug renders a 404 for the customer. The fixture carries the real slug.
-CATALOG_FIXTURE_PATH = "data/catalog_fixture.json"
+# `tests/fixtures/catalog_fixture.json`, the single source of truth shared with the
+# test suite and local mocks. Nothing here may hand-invent a product any more, and
+# above all nothing may derive a `slug`: the chat widget builds links as
+# `/product/<slug>/`, so a guessed slug renders a 404 for the customer. The fixture
+# carries the real slug.
+CATALOG_FIXTURE_PATH = "tests/fixtures/catalog_fixture.json"
 
 # Last-resort catalog used ONLY when the fixture file is missing or malformed. The
 # service must never fail to start because a data file was moved or truncated, so we
@@ -30,41 +31,62 @@ CATALOG_FIXTURE_PATH = "data/catalog_fixture.json"
 _FALLBACK_CATALOG_ITEMS: list[dict[str, Any]] = [
     {
         "id": 1,
-        "title": "Cloud AI Service",
-        "slug": "cloud-ai-service",
-        "price": 49.99,
+        "title": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones",
+        "slug": "sony-wh-1000xm5-wireless-noise-canceling-headphones",
+        "price": 348.0,
         "currency": "USD",
-        "stock": 10,
-        "brand": "Cloud Ops Studio",
-        "category": "Services",
-        "description": "Deployment and configuration of scalable cloud AI microservices.",
+        "stock": 24,
+        "brand": "Sony",
+        "category": "Audio",
+        "description": "Over-ear wireless headphones with industry-leading active noise cancellation and 30-hour battery life.",
     },
     {
         "id": 3,
-        "title": "Advanced FastAPI & Microservices Course",
-        "slug": "advanced-fastapi-microservices-course",
-        "price": 49.99,
+        "title": "Logitech MX Master 3S Wireless Mouse",
+        "slug": "logitech-mx-master-3s-wireless-mouse",
+        "price": 99.99,
         "currency": "USD",
-        "stock": 50,
-        "brand": "Academy Pro",
-        "category": "Courses",
-        "description": "High-performance microservices with FastAPI, Pydantic v2, and Docker.",
+        "stock": 42,
+        "brand": "Logitech",
+        "category": "Accessories",
+        "description": "Ergonomic wireless mouse with 8000 DPI sensor, quiet clicks, and MagSpeed electromagnetic scrolling.",
     },
     {
         "id": 6,
-        "title": "Django Backend + FastAPI Gateway Template",
-        "slug": "django-backend-fastapi-gateway-template",
-        "price": 29.99,
+        "title": "Keychron K2 Pro Mechanical Keyboard",
+        "slug": "keychron-k2-pro-mechanical-keyboard",
+        "price": 89.99,
         "currency": "USD",
-        "stock": 100,
-        "brand": "DevKit",
-        "category": "Templates",
-        "description": "Decoupled production boilerplate with secret-based auth and Redis pub/sub.",
+        "stock": 22,
+        "brand": "Keychron",
+        "category": "Computers",
+        "description": "Compact 75% wireless mechanical keyboard with hot-swappable switches and QMK/VIA support.",
     },
 ]
 
 # Module-level cache: the fixture is read from disk at most once per process.
 _catalog_fixture_cache: Optional[list[dict[str, Any]]] = None
+
+# Module-level TTL cache for catalog facets: facet_key -> (monotonic_timestamp, payload).
+_facets_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def clear_facets_cache() -> None:
+    """Clears the module-level catalog facets TTL cache."""
+    _facets_cache.clear()
+
+
+def _copy_facets_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Returns a shallow copy of a facets payload with copied list values."""
+    copied: dict[str, Any] = dict(payload)
+    for key in ("categories", "brands"):
+        if isinstance(copied.get(key), list):
+            copied[key] = list(copied[key])
+    return copied
+
+
+class DjangoCatalogError(RuntimeError):
+    """Raised when upstream Django catalog endpoints fail and mock fallback is disabled."""
 
 
 def _slugify(value: str) -> str:
@@ -77,7 +99,7 @@ def _slugify(value: str) -> str:
         value: Arbitrary product title.
 
     Returns:
-        A hyphenated ASCII slug (e.g. "Consultoría DevOps" -> "consultoria-devops").
+        A hyphenated ASCII slug (e.g. "Café Espresso Maker" -> "cafe-espresso-maker").
     """
     normalized = unicodedata.normalize("NFKD", str(value or ""))
     ascii_only = "".join(ch for ch in normalized if not unicodedata.combining(ch))
@@ -596,6 +618,7 @@ class DjangoAPIService:
         if category:
             params["category"] = category
 
+        last_error = "Service unreachable"
         for endpoint in ["/api/v1/internal/catalog/search/", "/api/products/"]:
             try:
                 client = await self.get_client()
@@ -603,16 +626,23 @@ class DjangoAPIService:
                 if response.status_code == 200:
                     data = response.json()
                     if isinstance(data, dict):
-                        items = data.get("items") or data.get("results") or []
-                        if items:
-                            return [_shape_catalog_item(item) for item in items if isinstance(item, dict)]
-                    elif isinstance(data, list) and data:
+                        if "items" in data and isinstance(data["items"], list):
+                            return [_shape_catalog_item(item) for item in data["items"] if isinstance(item, dict)]
+                        if "results" in data and isinstance(data["results"], list):
+                            return [_shape_catalog_item(item) for item in data["results"] if isinstance(item, dict)]
+                        last_error = f"Unexpected catalog response shape from {endpoint}"
+                    elif isinstance(data, list):
                         return [_shape_catalog_item(item) for item in data if isinstance(item, dict)]
+                    else:
+                        last_error = f"Unexpected catalog response shape from {endpoint}"
+                else:
+                    last_error = f"HTTP {response.status_code}: {response.text}"
             except Exception as exc:
+                last_error = str(exc)
                 logger.debug("Catalog endpoint '%s' query error: %s", endpoint, exc)
 
         if not settings.ENABLE_MOCK_FALLBACK:
-            return []
+            raise DjangoCatalogError(f"Catalog search service is unavailable: {last_error}")
 
         products = self._catalog_items()
 
@@ -747,9 +777,9 @@ class DjangoAPIService:
                 "gross_margin_pct": 60.0,
             },
             "breakdown": [
-                {"dimension_value": "Courses & Software", "revenue_usd": 85000.00, "units": 1100, "margin_pct": 72.5},
-                {"dimension_value": "Cloud Services", "revenue_usd": 45000.00, "units": 450, "margin_pct": 55.0},
-                {"dimension_value": "Consulting", "revenue_usd": 18500.00, "units": 290, "margin_pct": 48.2},
+                {"dimension_value": "Audio & Electronics", "revenue_usd": 85000.00, "units": 420, "margin_pct": 42.5},
+                {"dimension_value": "Computers & Gaming", "revenue_usd": 45000.00, "units": 195, "margin_pct": 34.0},
+                {"dimension_value": "Home & Kitchen & Accessories", "revenue_usd": 18500.00, "units": 290, "margin_pct": 48.2},
             ],
             "source": "Django Sales Analytics Engine (Fallback)",
         }
@@ -877,10 +907,10 @@ class DjangoAPIService:
             "group_by": group_by,
             "overall_gross_margin_pct": 58.4,
             "ranking": [
-                {"name": "Advanced FastAPI & Microservices Course", "revenue_usd": 42500.00, "cost_usd": 8500.00, "gross_profit_usd": 34000.00, "margin_pct": 80.0},
-                {"name": "LLM Integration & Autonomous Agents Module", "revenue_usd": 38000.00, "cost_usd": 11400.00, "gross_profit_usd": 26600.00, "margin_pct": 70.0},
-                {"name": "Cloud AI Service", "revenue_usd": 45000.00, "cost_usd": 20250.00, "gross_profit_usd": 24750.00, "margin_pct": 55.0},
-                {"name": "DevOps Consulting", "revenue_usd": 24000.00, "cost_usd": 12000.00, "gross_profit_usd": 12000.00, "margin_pct": 50.0},
+                {"name": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones", "revenue_usd": 42456.00, "cost_usd": 23350.80, "gross_profit_usd": 19105.20, "margin_pct": 45.0},
+                {"name": "Apple AirPods Pro 2 USB-C", "revenue_usd": 38014.00, "cost_usd": 22808.40, "gross_profit_usd": 15205.60, "margin_pct": 40.0},
+                {"name": "Logitech MX Master 3S Wireless Mouse", "revenue_usd": 29997.00, "cost_usd": 14998.50, "gross_profit_usd": 14998.50, "margin_pct": 50.0},
+                {"name": "Keychron K2 Pro Mechanical Keyboard", "revenue_usd": 22497.50, "cost_usd": 12373.63, "gross_profit_usd": 10123.87, "margin_pct": 45.0},
             ][:limit],
             "source": "Django Margins Analytics Engine (Fallback)",
         }
@@ -933,8 +963,8 @@ class DjangoAPIService:
             "conversion_rate_pct": 4.82,
             "cart_abandonment_rate_pct": 60.77,
             "top_abandoned_products": [
-                {"name": "Software Architecture Consulting", "abandon_count": 142, "lost_revenue_usd": 17040.00},
-                {"name": "Advanced FastAPI Course", "abandon_count": 98, "lost_revenue_usd": 4899.02},
+                {"name": "Apple MacBook Air 13-Inch M3", "abandon_count": 48, "lost_revenue_usd": 52752.00},
+                {"name": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones", "abandon_count": 72, "lost_revenue_usd": 25056.00},
             ],
             "coupon_roi": {
                 "active_coupons": 2,
@@ -995,9 +1025,9 @@ class DjangoAPIService:
             "rating_distribution": {"5_star": 280, "4_star": 36, "3_star": 8, "2_star": 3, "1_star": 1},
             "sentiment_summary": {"positive_pct": 96.3, "neutral_pct": 2.5, "critical_pct": 1.2},
             "highlights": [
-                "Outstanding technical depth and clarity in FastAPI and LLM courses.",
-                "Fast support and effective software architecture problem solving.",
-                "Well-structured templates ready for production deployment.",
+                "Excellent noise cancellation and battery life on the Sony WH-1000XM5 headphones.",
+                "Fast shipping and solid build quality across Logitech and Keychron peripherals.",
+                "Responsive support for warranty replacements and setup questions.",
             ],
             "critical_alerts": [],
             "source": "Django Customer Reviews Engine (Fallback)",
@@ -1166,10 +1196,19 @@ class DjangoAPIService:
 
         Endpoint: POST /api/v1/internal/query/raw-read/
         """
-        # Defensive client-side check
+        # Defensive client-side check (Tier-1 pre-check hardening)
+        sql_stripped = sql_query.strip()
+        sql_check = sql_stripped[:-1].rstrip() if sql_stripped.endswith(";") else sql_stripped
         forbidden_keywords = ["insert", "update", "delete", "drop", "alter", "truncate", "grant", "revoke", "exec"]
-        sql_lower = sql_query.lower()
-        if any(re.search(rf"\b{kw}\b", sql_lower) for kw in forbidden_keywords):
+        if (
+            not sql_check
+            or not re.match(r"^(?:select|with)\b", sql_check, re.IGNORECASE)
+            or ";" in sql_check
+            or "--" in sql_check
+            or "/*" in sql_check
+            or "*/" in sql_check
+            or any(re.search(rf"\b{kw}\b", sql_check.lower()) for kw in forbidden_keywords)
+        ):
             return {
                 "status": "error",
                 "error": "Safety violation: Only read-only SELECT queries are permitted in the SQL sandbox.",
@@ -1210,9 +1249,9 @@ class DjangoAPIService:
             "rows_returned": 3,
             "columns": ["id", "name", "category", "price", "stock"],
             "data": [
-                [1, "Cloud AI Service", "Services", 49.99, 10],
-                [2, "DevOps Consulting", "Services", 120.00, 5],
-                [3, "Advanced FastAPI Course", "Courses", 49.99, 50],
+                [1, "Sony WH-1000XM5 Wireless Noise-Canceling Headphones", "Audio", 348.0, 24],
+                [2, "Apple AirPods Pro 2 USB-C", "Audio", 229.0, 18],
+                [3, "Logitech MX Master 3S Wireless Mouse", "Accessories", 99.99, 42],
             ],
             "execution_time_ms": 12.4,
             "sandbox_mode": True,
@@ -1691,6 +1730,24 @@ class DjangoAPIService:
                 "error": f"Invalid facet: '{facet}'. Use 'category', 'brand' or 'both'.",
             }
 
+        ttl = float(getattr(settings, "CATALOG_FACETS_TTL_SECONDS", 600.0) or 0.0)
+        now = time.monotonic()
+        if ttl > 0:
+            cached = _facets_cache.get(facet)
+            if cached is not None and (now - cached[0]) < ttl:
+                return _copy_facets_payload(cached[1])
+            if facet in ("category", "brand"):
+                cached_both = _facets_cache.get("both")
+                if cached_both is not None and (now - cached_both[0]) < ttl:
+                    key = "categories" if facet == "category" else "brands"
+                    both_data = cached_both[1]
+                    if isinstance(both_data.get(key), list):
+                        return {
+                            "status": "success",
+                            "facet": facet,
+                            key: list(both_data[key]),
+                        }
+
         params = {"facet": facet}
 
         last_error = "Service unreachable"
@@ -1698,7 +1755,11 @@ class DjangoAPIService:
             client = await self.get_client()
             response = await client.get("/api/v1/internal/catalog/facets/", params=params)
             if response.status_code == 200:
-                return response.json()
+                data = response.json()
+                if ttl > 0 and isinstance(data, dict) and data.get("status") == "success":
+                    _facets_cache[facet] = (time.monotonic(), _copy_facets_payload(data))
+                    return _copy_facets_payload(data)
+                return data
             last_error = f"HTTP {response.status_code}: {response.text}"
         except Exception as exc:
             last_error = str(exc)
@@ -1780,11 +1841,20 @@ class DjangoAPIService:
         # Fallback to live Django REST catalog search when the pgvector/semantic-search
         # endpoint is not yet deployed or returns an error. Runs against real Django
         # regardless of ENABLE_MOCK_FALLBACK so production queries still get live items.
-        rest_params: dict[str, Any] = {"limit": max(top_k * 2, 20)}
+        rest_params: dict[str, Any] = {
+            "limit": min(max(top_k * 5, 50), 100),
+            "in_stock_only": in_stock_only,
+        }
         if query:
             rest_params["q"] = query
         if category:
             rest_params["category"] = category
+        if min_price is not None:
+            rest_params["min_price"] = min_price
+        if max_price is not None:
+            rest_params["max_price"] = max_price
+        if brand:
+            rest_params["brand"] = brand
 
         for endpoint in ["/api/v1/internal/catalog/search/", "/api/products/"]:
             try:

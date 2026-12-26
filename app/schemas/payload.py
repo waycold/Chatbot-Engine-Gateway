@@ -1,6 +1,6 @@
 """Pydantic schemas and DTOs for request/response payloads."""
 from typing import Any, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ChatRequest(BaseModel):
@@ -8,7 +8,7 @@ class ChatRequest(BaseModel):
 
     agent_id: str = Field(
         ...,
-        description="Target agent identifier ('portfolio', 'ecommerce', 'analytics', 'auto')",
+        description="Target agent identifier ('portfolio', 'ecommerce', 'analytics')",
         min_length=1,
         examples=["portfolio"],
     )
@@ -22,6 +22,7 @@ class ChatRequest(BaseModel):
         ...,
         description="User input prompt or message to be processed by the agent",
         min_length=1,
+        max_length=4000,
         examples=["Could you show me the available services in your portfolio?"],
     )
     stream: bool = Field(
@@ -39,6 +40,15 @@ class ChatRequest(BaseModel):
         description="Optional metadata or client-side context (e.g. user preferences, route)",
         examples=[{"source": "web_widget", "theme": "dark"}],
     )
+
+    @field_validator("agent_id")
+    @classmethod
+    def validate_agent_id_not_blank(cls, value: str) -> str:
+        """Strips whitespace and rejects blank agent identifiers with HTTP 422."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("agent_id must not be blank.")
+        return cleaned
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -78,6 +88,15 @@ class ChatResponse(BaseModel):
         description="Execution metadata (model, latency, tool calls, token usage)",
         examples=[{"model": "gemini-3.7-flash", "intent": "portfolio_skills", "latency_ms": 280}],
     )
+
+    @field_validator("agent_id")
+    @classmethod
+    def validate_agent_id_not_blank(cls, value: str) -> str:
+        """Strips whitespace and rejects blank agent identifiers with HTTP 422."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("agent_id must not be blank.")
+        return cleaned
 
     model_config = ConfigDict(
         populate_by_name=True,
