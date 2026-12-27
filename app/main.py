@@ -1,12 +1,16 @@
 """Main FastAPI application entrypoint for AI Agent Gateway."""
-from contextlib import asynccontextmanager
+import hashlib
 import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncGenerator
-from fastapi import FastAPI, status
+
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+
 from app.agents.dispatcher import get_agent_dispatcher
 from app.api.v1.chat import router as chat_router
 from app.api.v1.internal_embeddings import router as internal_embeddings_router
@@ -25,6 +29,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
 )
 logger = logging.getLogger("ai_gateway.main")
+
+WIDGET_BUNDLE_PATH = Path(__file__).resolve().parent.parent / "frontend" / "chat-widget.js"
 
 
 @asynccontextmanager
@@ -154,6 +160,42 @@ def create_application() -> FastAPI:
             redis_healthy=redis_ok,
             django_healthy=django_ok,
             gemini_configured=gemini_ok,
+        )
+
+    @application.get(
+        "/widget/chat-widget.js",
+        status_code=status.HTTP_200_OK,
+        tags=["Widget"],
+        summary="Serve Drop-in Shadow DOM Chat Widget",
+        description=(
+            "Serves the self-contained frontend/chat-widget.js bundle (marked + DOMPurify) "
+            "with ETag revalidation and short-lived caching so downstream hosts stay in sync "
+            "with Gateway deploys without manual file copying."
+        ),
+        response_model=None,
+    )
+    async def serve_chat_widget(request: Request) -> Response:
+        if not WIDGET_BUNDLE_PATH.is_file():
+            return JSONResponse(
+                status_code=status.HTTP_404_NOT_FOUND,
+                content={"detail": "Widget bundle not found."},
+            )
+        digest = hashlib.sha256(WIDGET_BUNDLE_PATH.read_bytes()).hexdigest()[:16]
+        etag = f'"{digest}"'
+        headers = {
+            "Cache-Control": "public, max-age=300, must-revalidate",
+            "ETag": etag,
+            "X-Content-Type-Options": "nosniff",
+        }
+        if_none_match = request.headers.get("if-none-match", "")
+        if if_none_match:
+            candidates = [tag.strip().removeprefix("W/") for tag in if_none_match.split(",")]
+            if "*" in candidates or etag in candidates:
+                return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+        return FileResponse(
+            path=WIDGET_BUNDLE_PATH,
+            media_type="application/javascript; charset=utf-8",
+            headers=headers,
         )
 
     @application.get(

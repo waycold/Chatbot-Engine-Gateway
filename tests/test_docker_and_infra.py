@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import io
 import re
-from pathlib import Path
-from typing import Any
 import urllib.error
 import urllib.request
+from pathlib import Path
+from typing import Any
+
 import pytest
 import yaml
-
 from scripts.keep_alive import (
+    PingResult,
     build_parser,
     execute_keep_alive,
     ping_endpoint,
-    PingResult,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -69,6 +69,17 @@ class TestDockerInfrastructure:
         """Ensures Dockerfile defines a container-level healthcheck."""
         assert "HEALTHCHECK" in dockerfile_content, "Must define container HEALTHCHECK instruction"
         assert "/health" in dockerfile_content, "Healthcheck must target /health endpoint"
+
+    def test_dockerfile_copies_widget_bundle(
+        self, dockerfile_content: str, dockerignore_content: str
+    ) -> None:
+        """Ensures the self-contained chat-widget.js bundle is included in the image."""
+        assert "frontend/chat-widget.js" in dockerfile_content, (
+            "Dockerfile must copy frontend/chat-widget.js into the runtime image"
+        )
+        assert "!frontend/chat-widget.js" in dockerignore_content, (
+            ".dockerignore must allow frontend/chat-widget.js through frontend/* ignore rule"
+        )
 
     def test_dockerignore_excludes_critical_paths(self, dockerignore_content: str) -> None:
         """Ensures .dockerignore prevents sensitive or unnecessary files from entering image."""

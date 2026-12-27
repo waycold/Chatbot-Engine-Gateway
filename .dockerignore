@@ -26,6 +26,7 @@ ENV/
 
 # Testing & Coverage Artifacts
 tests/
+evals/
 .pytest_cache/
 .coverage
 .coverage.*
@@ -44,7 +45,8 @@ docs/
 !data/
 !data/*.md
 !data/**/*.md
-frontend/
+frontend/*
+!frontend/chat-widget.js
 
 # Local Logs & Temporary Files
 logs/
