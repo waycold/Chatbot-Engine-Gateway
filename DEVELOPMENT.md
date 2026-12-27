@@ -49,8 +49,8 @@
   - `tests/test_evals_harness.py` validates configs, datasets, fake backends, and provider offline in pytest; `evals/` is excluded in `.dockerignore`.
 - **Hosted widget bundle endpoint (`GET /widget/chat-widget.js`):**
   - Serves the self-contained `frontend/chat-widget.js` IIFE bundle (`marked` + `DOMPurify`, zero runtime CDN dependencies) directly from `app/main.py` with `Content-Type: application/javascript; charset=utf-8`, `Cache-Control: public, max-age=300, must-revalidate`, deterministic quoted SHA-256 `ETag` (first 16 hex chars) with `If-None-Match` -> `304 Not Modified` (weak `W/` prefix, comma-separated lists, `*`), `X-Content-Type-Options: nosniff`, and clean `404` JSON (`{"detail": "Widget bundle not found."}`) if missing.
-  - Docker packaging: `.dockerignore` changed `frontend/` -> `frontend/*` + `!frontend/chat-widget.js` (`docs/` preserved); `Dockerfile` copies `frontend/chat-widget.js` to `/app/frontend/chat-widget.js`.
-  - Tests: added `tests/test_widget_endpoint.py` (3 tests) and `test_dockerfile_copies_widget_bundle` in `tests/test_docker_and_infra.py` (`+4 new widget/Docker tests`).
+  - Docker packaging: `.dockerignore` changed `frontend/` -> `frontend/*` + `!frontend/chat-widget.js` (`docs/` preserved); `Dockerfile` copies `frontend/chat-widget.js` to `/app/frontend/chat-widget.js`. Removed obsolete `COPY --chown=appuser:appgroup data /app/data` from `Dockerfile` and `!data/*` rules from `.dockerignore` (after `data/` was emptied by external-only context migration and `catalog_fixture.json` relocation to `tests/fixtures/`), which had caused Render Docker build failure (`"/data": not found`).
+  - Tests: added `tests/test_widget_endpoint.py` (3 tests), `test_dockerfile_copies_widget_bundle`, and `test_dockerfile_does_not_copy_removed_data_dir` in `tests/test_docker_and_infra.py`.
 
 ## Live State
 

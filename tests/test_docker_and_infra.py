@@ -81,6 +81,17 @@ class TestDockerInfrastructure:
             ".dockerignore must allow frontend/chat-widget.js through frontend/* ignore rule"
         )
 
+    def test_dockerfile_does_not_copy_removed_data_dir(
+        self, dockerfile_content: str, dockerignore_content: str
+    ) -> None:
+        """Ensures removed data/ directory is not referenced in Dockerfile or .dockerignore."""
+        assert "COPY --chown=appuser:appgroup data /app/data" not in dockerfile_content, (
+            "Dockerfile must not copy removed data/ directory (causes Render Docker build failure)"
+        )
+        assert "!data/" not in dockerignore_content, (
+            ".dockerignore should not keep obsolete !data/ un-ignore rules"
+        )
+
     def test_dockerignore_excludes_critical_paths(self, dockerignore_content: str) -> None:
         """Ensures .dockerignore prevents sensitive or unnecessary files from entering image."""
         entries = {

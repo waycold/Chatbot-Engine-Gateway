@@ -42,9 +42,6 @@ coverage.xml
 docs/
 *.md
 !README.md
-!data/
-!data/*.md
-!data/**/*.md
 frontend/*
 !frontend/chat-widget.js
 
