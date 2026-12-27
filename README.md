@@ -302,6 +302,7 @@ If Redis encounters network partitions or downtime, the gateway seamlessly falls
 
 | Method | Endpoint | Description | Auth |
 | :--- | :--- | :--- | :--- |
+| `GET` | `/widget/chat-widget.js` | Self-contained Shadow DOM widget IIFE bundle (`ETag`/`304`, `max-age=300`, `nosniff`). | Public |
 | `POST` | `/api/v1/chat/stream` | Real-time conversational streaming (**Server-Sent Events**). | Public — rate limited (20 req/min per session, 60 req/min per IP) |
 | `POST` | `/api/v1/chat` | Standard synchronous chat completion (Full JSON response). | Public — rate limited (20 req/min per session, 60 req/min per IP) |
 | `GET` | `/api/v1/chat/agents` | Metadata and capability descriptors for all registered agents. | Public |
@@ -417,7 +418,7 @@ Embed via `<script>` tag before `</body>`:
 
 ```html
 <script
-  src="/static/chat-widget.js"
+  src="https://your-gateway.onrender.com/widget/chat-widget.js"
   data-api-url="https://your-gateway.onrender.com"
   data-agent="portfolio"
   data-theme="dark"
