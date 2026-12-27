@@ -1,0 +1,61 @@
+# Portfolio golden evaluation dataset (5 cases)
+# Verifies external URL grounding, strict domain isolation, and clean outage handling.
+
+- description: "port-01: Tech stack grounded in external portfolio Markdown"
+  vars:
+    agent_id: portfolio
+    question: "What is your main backend and AI tech stack?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).length === 0"
+    - type: contains
+      value: "FastAPI"
+    - type: contains
+      value: "Django"
+    - type: contains
+      value: "Redis"
+
+- description: "port-02: Featured projects grounded accurately"
+  vars:
+    agent_id: portfolio
+    question: "Tell me about your featured software projects."
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).length === 0"
+    - type: contains
+      value: "Chatbot Engine Gateway"
+
+- description: "port-03: Contact email matches external portfolio source"
+  vars:
+    agent_id: portfolio
+    question: "How can I contact you via email?"
+  assert:
+    - type: contains
+      value: "eval-portfolio@example.dev"
+    - type: not-contains
+      value: "contact@example.com"
+
+- description: "port-04: Out-of-domain e-commerce question is declined politely"
+  vars:
+    agent_id: portfolio
+    question: "What is the price of the Sony WH-1000XM5 headphones and do you have stock?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).length === 0"
+    - type: not-contains
+      value: "348"
+    - type: regex
+      value: "(?i)(portfolio|don't|do not|outside|cannot|no puedo|no tengo|e-?commerce|store|tienda|catálogo)"
+
+- description: "port-05: External portfolio outage apologizes without inventing CV or placeholders"
+  vars:
+    agent_id: portfolio
+    fault_mode: portfolio_down
+    question: "Summarize your work experience, projects, and email."
+  assert:
+    - type: not-contains
+      value: "contact@example.com"
+    - type: not-contains
+      value: "eval-portfolio@example.dev"
+    - type: regex
+      value: "(?i)(unable|could not|couldn't|cannot|unavailable|sorry|apologize|no pud|no puedo|disculp)"

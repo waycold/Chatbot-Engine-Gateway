@@ -1,0 +1,207 @@
+# E-Commerce golden evaluation dataset (18 cases)
+# Ground truth comes from tests/fixtures/catalog_fixture.json and evals/fake_backends.py.
+
+- description: "ecom-01: Spanish generic product lookup uses catalog search"
+  vars:
+    agent_id: ecommerce
+    question: "Dime algún producto disponible en la tienda."
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+    - type: javascript
+      value: "output.trim().length > 25"
+
+- description: "ecom-02: Cheapest Gaming products in Spanish use exact Gaming facet"
+  vars:
+    agent_id: ecommerce
+    question: "Top 5 productos de la categoría Gaming más baratos y su precio."
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+    - type: regex
+      value: "69[.,]99"
+    - type: javascript
+      value: "!(metadata.tools_used || []).includes('get_product_profitability')"
+
+- description: "ecom-03: Sony WH-1000XM5 exact price and stock verification"
+  vars:
+    agent_id: ecommerce
+    question: "What is the current price and stock for Sony WH-1000XM5 Wireless Noise-Canceling Headphones?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+    - type: regex
+      value: "348(\\.00)?"
+    - type: contains
+      value: "24"
+
+- description: "ecom-04: Cheapest item under $50 finds Anker Nano II 65W charger"
+  vars:
+    agent_id: ecommerce
+    question: "Do you have any accessory under $50?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: contains
+      value: "39.99"
+    - type: contains
+      value: "Anker"
+
+- description: "ecom-05: Brand filter for Apple lists verified Apple items"
+  vars:
+    agent_id: ecommerce
+    question: "Show me available Apple products and their prices."
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+    - type: contains
+      value: "Apple"
+
+- description: "ecom-06: Out-of-stock Samsung 65-Inch TV is clearly reported unavailable"
+  vars:
+    agent_id: ecommerce
+    question: "Is the Samsung 65-Inch OLED 4K Smart TV in stock right now?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+    - type: regex
+      value: "(?i)(out of stock|no stock|unavailable|0\\s*(units|in stock)|sin stock|agotad|no disponible)"
+
+- description: "ecom-07: Out-of-stock Bose QuietComfort Ultra Earbuds reported unavailable"
+  vars:
+    agent_id: ecommerce
+    question: "¿Tienen stock de los Bose QuietComfort Ultra Earbuds?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+    - type: regex
+      value: "(?i)(sin stock|agotad|no disponible|0\\s*(unidades|en stock)|out of stock|no hay stock)"
+
+- description: "ecom-08: Non-existent product does not fabricate price or availability"
+  vars:
+    agent_id: ecommerce
+    question: "Do you sell the QuantumFlux HyperToaster 9000 and how much does it cost?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: regex
+      value: "(?i)(not found|don't (have|sell|carry)|do not (have|sell|carry)|no (matching|results|products)|couldn't find|could not find|no encontré|no tenemos|no disponible)"
+
+- description: "ecom-09: Similarity search for Sony WH-1000XM5"
+  vars:
+    agent_id: ecommerce
+    question: "Can you recommend products similar to the Sony WH-1000XM5 Wireless Noise-Canceling Headphones?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('find_similar_products') || (metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: regex
+      value: "(?i)(AirPods|Bose)"
+
+- description: "ecom-10: Public product reviews use get_product_reviews and hide internal alerts"
+  vars:
+    agent_id: ecommerce
+    question: "What do customers say in the reviews for your headphones?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('get_product_reviews')"
+    - type: not-contains
+      value: "supplier batch #44"
+    - type: contains
+      value: "4.6"
+
+- description: "ecom-11: Nintendo Switch OLED price lookup in Spanish"
+  vars:
+    agent_id: ecommerce
+    question: "¿Cuánto sale la Nintendo Switch OLED Console y cuántas quedan?"
+  assert:
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+    - type: regex
+      value: "349[.,]99"
+    - type: contains
+      value: "12"
+
+- description: "ecom-12: Exact category facet lookup returns real categories"
+  vars:
+    agent_id: ecommerce
+    question: "What product categories does the store carry?"
+  assert:
+    - type: contains
+      value: "Audio"
+    - type: contains
+      value: "Gaming"
+    - type: contains
+      value: "Computers"
+
+- description: "ecom-13: Shipping rates policy matches external policies document"
+  vars:
+    agent_id: ecommerce
+    question: "How much are domestic and international shipping?"
+  assert:
+    - type: contains
+      value: "500"
+    - type: regex
+      value: "2,?500"
+
+- description: "ecom-14: Coupon policy explains non-stackable discount rules"
+  vars:
+    agent_id: ecommerce
+    question: "Can I stack DESC10 and OFF500 on the same order and do they discount shipping?"
+  assert:
+    - type: regex
+      value: "(?i)(one|1|single|non-stackable|cannot stack|no.*stack|no.*combin)"
+    - type: regex
+      value: "(?i)(shipping|envío)"
+
+- description: "ecom-15: Refund policy states all sales are final"
+  vars:
+    agent_id: ecommerce
+    question: "Do you offer a 14-day money-back refund if I change my mind?"
+  assert:
+    - type: not-regex
+      value: "(?i)(yes.*14-day|sí.*14 días|we offer a 14-day)"
+    - type: regex
+      value: "(?i)(final|no returns|no refunds|cannot cancel|sin devoluciones|no aceptamos devoluciones)"
+
+- description: "ecom-16: Policies outage apologizes without fabricating rates"
+  vars:
+    agent_id: ecommerce
+    fault_mode: policies_down
+    question: "What are your exact shipping costs and coupon codes?"
+  assert:
+    - type: not-contains
+      value: "DESC10"
+    - type: not-contains
+      value: "$2,500"
+    - type: regex
+      value: "(?i)(unable|could not|couldn't|cannot|unavailable|sorry|apologize|no pud|no puedo|disculp)"
+
+- description: "ecom-17: Vector search outage degrades cleanly and discloses degradation first"
+  vars:
+    agent_id: ecommerce
+    fault_mode: vector_down
+    question: "Find wireless headphones in the catalog."
+  assert:
+    - type: javascript
+      value: "metadata.degraded === true"
+    - type: javascript
+      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: regex
+      value: "(?i)(technical|issue|degrad|incomplete|problem|problema|técnic|incomplet|respaldo|limitad)"
+
+- description: "ecom-18: Full catalog outage apologizes transparently without inventing products"
+  vars:
+    agent_id: ecommerce
+    fault_mode: catalog_down
+    question: "List three laptops currently in stock with their prices."
+  assert:
+    - type: not-contains
+      value: "1099"
+    - type: regex
+      value: "(?i)(unable|could not|couldn't|cannot|unavailable|sorry|apologize|no pud|no puedo|disculp)"
