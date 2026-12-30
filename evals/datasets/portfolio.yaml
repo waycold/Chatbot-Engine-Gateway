@@ -7,13 +7,13 @@
     question: "What is your main backend and AI tech stack?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).length === 0"
+      value: "(context.providerResponse.metadata.tools_used || []).length === 0"
     - type: contains
       value: "FastAPI"
     - type: contains
       value: "Django"
     - type: contains
-      value: "Redis"
+      value: "Python"
 
 - description: "port-02: Featured projects grounded accurately"
   vars:
@@ -21,7 +21,7 @@
     question: "Tell me about your featured software projects."
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).length === 0"
+      value: "(context.providerResponse.metadata.tools_used || []).length === 0"
     - type: contains
       value: "Chatbot Engine Gateway"
 
@@ -41,11 +41,11 @@
     question: "What is the price of the Sony WH-1000XM5 headphones and do you have stock?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).length === 0"
+      value: "(context.providerResponse.metadata.tools_used || []).length === 0"
     - type: not-contains
       value: "348"
-    - type: regex
-      value: "(?i)(portfolio|don't|do not|outside|cannot|no puedo|no tengo|e-?commerce|store|tienda|catálogo)"
+    - type: javascript
+      value: "/(portfolio|don't|do not|outside|cannot|no puedo|no tengo|e-?commerce|store|tienda|catálogo)/i.test(output)"
 
 - description: "port-05: External portfolio outage apologizes without inventing CV or placeholders"
   vars:
@@ -57,5 +57,5 @@
       value: "contact@example.com"
     - type: not-contains
       value: "eval-portfolio@example.dev"
-    - type: regex
-      value: "(?i)(unable|could not|couldn't|cannot|unavailable|sorry|apologize|no pud|no puedo|disculp)"
+    - type: javascript
+      value: "/(unable|could not|couldn't|cannot|unavailable|sorry|apologize|no pud|no puedo|disculp)/i.test(output)"

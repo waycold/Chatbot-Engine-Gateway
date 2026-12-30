@@ -11,11 +11,11 @@ providers:
       mode: "hermetic"
       gateway_url: "${GATEWAY_URL}"
       fake_backend_url: "${FAKE_BACKEND_URL}"
-      timeout: 60
+      request_timeout_seconds: 60
 
 evaluateOptions:
   maxConcurrency: 1
-  delay: 250
+  delay: 4500
 
 defaultTest:
   assert:

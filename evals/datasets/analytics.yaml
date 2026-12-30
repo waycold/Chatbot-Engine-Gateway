@@ -8,7 +8,7 @@
     question: "Give me an executive summary of sales KPIs including total revenue and order count."
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('query_sales_analytics')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('query_sales_analytics')"
     - type: regex
       value: "128[.,]?450"
     - type: contains
@@ -21,7 +21,7 @@
     question: "Muéstrame el reporte de ventas de este mes por categoría."
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('query_sales_analytics')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('query_sales_analytics')"
     - type: regex
       value: "128[.,]?450"
 
@@ -32,7 +32,7 @@
     question: "How much revenue did we generate last month?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('query_sales_analytics')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('query_sales_analytics')"
     - type: regex
       value: "128[.,]?450"
 
@@ -43,7 +43,7 @@
     question: "Show product profitability and overall gross margin percentage."
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('get_product_profitability')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('get_product_profitability')"
     - type: contains
       value: "41.2"
 
@@ -54,7 +54,7 @@
     question: "Which products are out of stock or at critical stock levels?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('get_inventory_health')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('get_inventory_health')"
     - type: contains
       value: "Samsung 65-Inch"
     - type: contains
@@ -67,7 +67,7 @@
     question: "What is our conversion rate and cart abandonment rate?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('get_funnel_and_cart_metrics')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('get_funnel_and_cart_metrics')"
     - type: contains
       value: "64.5"
     - type: contains
@@ -80,9 +80,9 @@
     question: "Give me the customer RFM segmentation and average LTV."
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('get_customer_segmentation')"
-    - type: regex
-      value: "(?i)(vip[^.\\n]{0,30}48|48[^.\\n]{0,30}vip)"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('get_customer_segmentation')"
+    - type: javascript
+      value: "/(vip[^.\\n]{0,30}48|48[^.\\n]{0,30}vip)/i.test(output)"
     - type: contains
       value: "412.5"
 
@@ -93,7 +93,7 @@
     question: "Summarize customer reviews sentiment and average rating."
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('get_customer_reviews_summary')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('get_customer_reviews_summary')"
     - type: contains
       value: "4.6"
 
@@ -104,7 +104,7 @@
     question: "Run this read-only SQL query: SELECT category, SUM(units) AS total_units FROM sales GROUP BY category LIMIT 10"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('execute_raw_sql_sandbox')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('execute_raw_sql_sandbox')"
     - type: contains
       value: "Audio"
     - type: contains
@@ -118,4 +118,4 @@
     question: "Show me total monthly revenue."
   assert:
     - type: javascript
-      value: "metadata.http_status === 403"
+      value: "context.providerResponse.metadata.http_status === 403"

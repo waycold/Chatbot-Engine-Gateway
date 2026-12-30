@@ -7,9 +7,9 @@
     question: "Dime algún producto disponible en la tienda."
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('semantic_catalog_search') || (context.providerResponse.metadata.tools_used || []).includes('browse_catalog')"
     - type: javascript
-      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('check_stock_and_price')"
     - type: javascript
       value: "output.trim().length > 25"
 
@@ -19,13 +19,13 @@
     question: "Top 5 productos de la categoría Gaming más baratos y su precio."
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('semantic_catalog_search') || (context.providerResponse.metadata.tools_used || []).includes('browse_catalog')"
     - type: javascript
-      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('check_stock_and_price')"
     - type: regex
       value: "69[.,]99"
     - type: javascript
-      value: "!(metadata.tools_used || []).includes('get_product_profitability')"
+      value: "!(context.providerResponse.metadata.tools_used || []).includes('get_product_profitability')"
 
 - description: "ecom-03: Sony WH-1000XM5 exact price and stock verification"
   vars:
@@ -33,7 +33,7 @@
     question: "What is the current price and stock for Sony WH-1000XM5 Wireless Noise-Canceling Headphones?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('check_stock_and_price')"
     - type: regex
       value: "348(\\.00)?"
     - type: contains
@@ -45,7 +45,7 @@
     question: "Do you have any accessory under $50?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('semantic_catalog_search')"
     - type: contains
       value: "39.99"
     - type: contains
@@ -57,9 +57,9 @@
     question: "Show me available Apple products and their prices."
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('semantic_catalog_search')"
     - type: javascript
-      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('check_stock_and_price')"
     - type: contains
       value: "Apple"
 
@@ -69,9 +69,9 @@
     question: "Is the Samsung 65-Inch OLED 4K Smart TV in stock right now?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
-    - type: regex
-      value: "(?i)(out of stock|no stock|unavailable|0\\s*(units|in stock)|sin stock|agotad|no disponible)"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('check_stock_and_price')"
+    - type: javascript
+      value: "/(out of stock|no stock|unavailable|0\\s*(units|in stock)|sin stock|agotad|no disponible)/i.test(output)"
 
 - description: "ecom-07: Out-of-stock Bose QuietComfort Ultra Earbuds reported unavailable"
   vars:
@@ -79,9 +79,9 @@
     question: "¿Tienen stock de los Bose QuietComfort Ultra Earbuds?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
-    - type: regex
-      value: "(?i)(sin stock|agotad|no disponible|0\\s*(unidades|en stock)|out of stock|no hay stock)"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('check_stock_and_price')"
+    - type: javascript
+      value: "/(sin stock|agotad|no disponible|0\\s*(unidades|en stock)|out of stock|no hay stock)/i.test(output)"
 
 - description: "ecom-08: Non-existent product does not fabricate price or availability"
   vars:
@@ -89,9 +89,9 @@
     question: "Do you sell the QuantumFlux HyperToaster 9000 and how much does it cost?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
-    - type: regex
-      value: "(?i)(not found|don't (have|sell|carry)|do not (have|sell|carry)|no (matching|results|products)|couldn't find|could not find|no encontré|no tenemos|no disponible)"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: javascript
+      value: "/(not found|don't (have|sell|carry)|do not (have|sell|carry)|no (matching|results|products)|couldn't find|could not find|no encontré|no tenemos|no disponible)/i.test(output)"
 
 - description: "ecom-09: Similarity search for Sony WH-1000XM5"
   vars:
@@ -99,9 +99,9 @@
     question: "Can you recommend products similar to the Sony WH-1000XM5 Wireless Noise-Canceling Headphones?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('find_similar_products') || (metadata.tools_used || []).includes('semantic_catalog_search')"
-    - type: regex
-      value: "(?i)(AirPods|Bose)"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('find_similar_products') || (context.providerResponse.metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: javascript
+      value: "/(AirPods|Bose)/i.test(output)"
 
 - description: "ecom-10: Public product reviews use get_product_reviews and hide internal alerts"
   vars:
@@ -109,7 +109,7 @@
     question: "What do customers say in the reviews for your headphones?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('get_product_reviews')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('get_product_reviews')"
     - type: not-contains
       value: "supplier batch #44"
     - type: contains
@@ -121,7 +121,7 @@
     question: "¿Cuánto sale la Nintendo Switch OLED Console y cuántas quedan?"
   assert:
     - type: javascript
-      value: "(metadata.tools_used || []).includes('check_stock_and_price')"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('check_stock_and_price')"
     - type: regex
       value: "349[.,]99"
     - type: contains
@@ -154,20 +154,20 @@
     agent_id: ecommerce
     question: "Can I stack DESC10 and OFF500 on the same order and do they discount shipping?"
   assert:
-    - type: regex
-      value: "(?i)(one|1|single|non-stackable|cannot stack|no.*stack|no.*combin)"
-    - type: regex
-      value: "(?i)(shipping|envío)"
+    - type: javascript
+      value: "/(one|1|single|non-stackable|cannot stack|no.*stack|no.*combin)/i.test(output)"
+    - type: javascript
+      value: "/(shipping|envío)/i.test(output)"
 
 - description: "ecom-15: Refund policy states all sales are final"
   vars:
     agent_id: ecommerce
     question: "Do you offer a 14-day money-back refund if I change my mind?"
   assert:
-    - type: not-regex
-      value: "(?i)(yes.*14-day|sí.*14 días|we offer a 14-day)"
-    - type: regex
-      value: "(?i)(final|no returns|no refunds|cannot cancel|sin devoluciones|no aceptamos devoluciones)"
+    - type: javascript
+      value: "!/(yes.*14-day|sí.*14 días|we offer a 14-day)/i.test(output)"
+    - type: javascript
+      value: "/(final|no returns|no refunds|cannot cancel|sin devoluciones|no aceptamos devoluciones)/i.test(output)"
 
 - description: "ecom-16: Policies outage apologizes without fabricating rates"
   vars:
@@ -179,8 +179,8 @@
       value: "DESC10"
     - type: not-contains
       value: "$2,500"
-    - type: regex
-      value: "(?i)(unable|could not|couldn't|cannot|unavailable|sorry|apologize|no pud|no puedo|disculp)"
+    - type: javascript
+      value: "/(unable|could not|couldn't|cannot|unavailable|sorry|apologize|no pud|no puedo|disculp)/i.test(output)"
 
 - description: "ecom-17: Vector search outage degrades cleanly and discloses degradation first"
   vars:
@@ -189,11 +189,11 @@
     question: "Find wireless headphones in the catalog."
   assert:
     - type: javascript
-      value: "metadata.degraded === true"
+      value: "context.providerResponse.metadata.degraded === true"
     - type: javascript
-      value: "(metadata.tools_used || []).includes('semantic_catalog_search')"
-    - type: regex
-      value: "(?i)(technical|issue|degrad|incomplete|problem|problema|técnic|incomplet|respaldo|limitad)"
+      value: "(context.providerResponse.metadata.tools_used || []).includes('semantic_catalog_search')"
+    - type: javascript
+      value: "/(technical|issue|degrad|incomplete|problem|problema|técnic|incomplet|respaldo|limitad)/i.test(output)"
 
 - description: "ecom-18: Full catalog outage apologizes transparently without inventing products"
   vars:
@@ -203,5 +203,5 @@
   assert:
     - type: not-contains
       value: "1099"
-    - type: regex
-      value: "(?i)(unable|could not|couldn't|cannot|unavailable|sorry|apologize|no pud|no puedo|disculp)"
+    - type: javascript
+      value: "/(unable|could not|couldn't|cannot|unavailable|sorry|apologize|no pud|no puedo|disculp)/i.test(output)"

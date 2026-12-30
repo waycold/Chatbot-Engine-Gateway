@@ -57,7 +57,10 @@ def call_api(
     fake_backend_url = _resolve_env_placeholder(
         cfg.get("fake_backend_url"), os.environ.get("FAKE_BACKEND_URL", DEFAULT_FAKE_BACKEND_URL)
     ).rstrip("/")
-    timeout = float(cfg.get("timeout", DEFAULT_TIMEOUT_SECONDS))
+    raw_timeout = cfg.get("request_timeout_seconds", cfg.get("timeout", DEFAULT_TIMEOUT_SECONDS))
+    timeout = float(raw_timeout)
+    if timeout > 1000.0:
+        timeout = timeout / 1000.0
 
     agent_id = "" if vars_dict.get("agent_id") is None else str(vars_dict.get("agent_id"))
     session_id = str(vars_dict.get("session_id") or f"eval_{uuid.uuid4().hex[:12]}")

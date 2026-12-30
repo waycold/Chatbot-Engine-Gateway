@@ -78,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
         "INTERNAL_API_SECRET": base_env.get("INTERNAL_API_SECRET") or DEFAULT_INTERNAL_SECRET,
         "ENABLE_MOCK_FALLBACK": "false",
         "ENABLE_TOOL_CALLING": "true",
+        "DEFAULT_MODEL": "gemini-3.5-flash-lite",
+        "MAX_TOOL_ITERATIONS": "3",
         "RATE_LIMIT_CHAT_PER_MINUTE": "1000",
         "RATE_LIMIT_CHAT_PER_MINUTE_PER_IP": "1000",
         "ECOMMERCE_POLICIES_CACHE_TTL_SECONDS": "0",

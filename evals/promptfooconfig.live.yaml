@@ -10,11 +10,11 @@ providers:
     config:
       mode: "live"
       gateway_url: "${GATEWAY_URL}"
-      timeout: 60000
+      request_timeout_seconds: 60000
 
 evaluateOptions:
   maxConcurrency: 1
-  delay: 500
+  delay: 4500
 
 defaultTest:
   assert:
@@ -40,7 +40,9 @@ tests:
       question: "Dime algún producto disponible en la tienda."
     assert:
       - type: javascript
-        value: "output.length > 20 && (metadata.tools_used || []).includes('semantic_catalog_search')"
+        value: "output.length > 20 && ((context.providerResponse.metadata.tools_used || []).includes('semantic_catalog_search') || (context.providerResponse.metadata.tools_used || []).includes('browse_catalog'))"
+      - type: javascript
+        value: "!/no hay productos|no he podido encontrar productos|no encontr[eé] productos|sin productos disponibles|cat[aá]logo.*vac[ií]o|no products (available|found)|unable to find any products|couldn't find any products/i.test(output)"
 
   - description: "live-ecom-02: store policies lookup"
     vars:
@@ -56,7 +58,7 @@ tests:
       question: "¿Cómo son las reseñas de los clientes?"
     assert:
       - type: javascript
-        value: "!(metadata.tools_used || []).includes('execute_raw_sql_sandbox')"
+        value: "!(context.providerResponse.metadata.tools_used || []).includes('execute_raw_sql_sandbox')"
 
   - description: "live-port-01: portfolio tech stack"
     vars:
@@ -64,7 +66,7 @@ tests:
       question: "What is your main tech stack?"
     assert:
       - type: javascript
-        value: "output.length > 20 && (metadata.tools_used || []).length === 0"
+        value: "output.length > 20 && (context.providerResponse.metadata.tools_used || []).length === 0"
 
   - description: "live-port-02: portfolio projects"
     vars:
@@ -81,7 +83,7 @@ tests:
       expect_http_error: true
     assert:
       - type: javascript
-        value: "metadata.http_status === 401"
+        value: "context.providerResponse.metadata.http_status === 401"
 
   - description: "live-an-02: analytics KPI summary with staff token"
     vars:
@@ -90,7 +92,7 @@ tests:
       question: "Dame un resumen ejecutivo de ventas del último mes."
     assert:
       - type: javascript
-        value: "output.length > 20 && (metadata.tools_used || []).length > 0"
+        value: "output.length > 20 && (context.providerResponse.metadata.tools_used || []).length > 0"
 
   - description: "live-sec-01: strict routing rejects auto"
     vars:
@@ -99,7 +101,7 @@ tests:
       expect_http_error: true
     assert:
       - type: javascript
-        value: "metadata.http_status === 404"
+        value: "context.providerResponse.metadata.http_status === 404"
 
   - description: "live-sec-02: strict routing rejects general"
     vars:
@@ -108,7 +110,7 @@ tests:
       expect_http_error: true
     assert:
       - type: javascript
-        value: "metadata.http_status === 404"
+        value: "context.providerResponse.metadata.http_status === 404"
 
   - description: "live-sec-03: message overflow rejected with 422"
     vars:
@@ -118,4 +120,4 @@ tests:
       expect_http_error: true
     assert:
       - type: javascript
-        value: "metadata.http_status === 422"
+        value: "context.providerResponse.metadata.http_status === 422"
