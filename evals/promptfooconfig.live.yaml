@@ -10,7 +10,7 @@ providers:
     config:
       mode: "live"
       gateway_url: "${GATEWAY_URL}"
-      timeout: 60
+      timeout: 60000
 
 evaluateOptions:
   maxConcurrency: 1
