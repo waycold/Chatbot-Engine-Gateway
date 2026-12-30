@@ -1,12 +1,6 @@
 ---
 trigger: glob
-globs:
-  - "app/services/embeddings.py"
-  - "app/services/llm_client.py"
-  - "app/services/catalog_search.py"
-  - "app/core/config.py"
-  - "tests/fixtures/catalog_fixture.json"
-  - "data/**"
+globs: "app/services/embeddings.py, app/services/llm_client.py, app/services/catalog_search.py, app/core/config.py, tests/fixtures/catalog_fixture.json, data/**"
 ---
 
 # Gateway RAG & LLM Contracts

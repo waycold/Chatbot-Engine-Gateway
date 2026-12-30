@@ -1,11 +1,6 @@
 ---
 trigger: glob
-globs:
-  - "app/agents/**"
-  - "app/api/**"
-  - "app/core/**"
-  - "app/services/django_api.py"
-  - "tests/conftest.py"
+globs: "app/agents/**, app/api/**, app/core/**, app/services/django_api.py, tests/conftest.py"
 ---
 
 # Gateway Security Invariants
