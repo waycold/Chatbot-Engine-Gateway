@@ -391,13 +391,14 @@ class TestDjangoAPIExtendedEndpointsAndTools:
         silently drifting between sets — especially INTO the analytics set — fails here.
         """
         assert len(ANALYTICS_TOOL_DECLARATIONS) == 7
-        assert len(CATALOG_RAG_TOOL_DECLARATIONS) == 5
-        assert len(ALL_TOOL_DECLARATIONS) == 12
+        assert len(CATALOG_RAG_TOOL_DECLARATIONS) == 6
+        assert len(ALL_TOOL_DECLARATIONS) == 13
 
         analytics_names = {declaration["name"] for declaration in ANALYTICS_TOOL_DECLARATIONS}
         catalog_names = {declaration["name"] for declaration in CATALOG_RAG_TOOL_DECLARATIONS}
         assert "semantic_catalog_search" not in analytics_names
         assert "semantic_catalog_search" in catalog_names
+        assert "browse_catalog" in catalog_names
         assert "get_product_reviews" in catalog_names
         assert "get_customer_reviews_summary" in analytics_names
         assert not analytics_names & catalog_names, "the two tool sets must not overlap"
@@ -1537,3 +1538,54 @@ class TestPublicProductReviewsTool:
         assert result["status"] == "success"
         assert result["average_rating"] == 4.7
         assert "critical_alerts" not in result
+
+
+class TestBrowseCatalogTool:
+    """Covers browse_catalog filtering, price sorting, and DjangoCatalogError handling."""
+
+    @pytest.mark.asyncio
+    async def test_browse_catalog_filters_and_sorts_by_price_asc(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        class _StubDjango:
+            async def search_catalog(self, **kwargs: Any) -> list[dict[str, Any]]:
+                return [
+                    {"id": 7, "title": "Console", "brand": "Nintendo", "category": "Gaming", "price": 349.99, "stock": 12},
+                    {"id": 15, "title": "Pro Controller", "brand": "Nintendo", "category": "Gaming", "price": 69.99, "stock": 16},
+                    {"id": 99, "title": "OOS Pad", "brand": "Nintendo", "category": "Gaming", "price": 19.99, "stock": 0},
+                    {"id": 11, "title": "DualSense", "brand": "Sony", "category": "Gaming", "price": 69.99, "stock": 35},
+                ]
+
+        monkeypatch.setattr("app.agents.tools.get_django_api_service", lambda: _StubDjango())
+
+        result = await execute_tool(
+            "browse_catalog",
+            {"category": "Gaming", "brand": "Nintendo", "in_stock_only": True, "sort_by": "price_asc", "limit": 5},
+            allowed_tools={"browse_catalog"},
+        )
+
+        assert result["status"] == "success"
+        assert result["engine"] == "catalog_browse"
+        assert [item["id"] for item in result["items"]] == [15, 7]
+
+    @pytest.mark.asyncio
+    async def test_browse_catalog_returns_error_on_django_catalog_error(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.services.django_api import DjangoCatalogError
+
+        class _DownDjango:
+            async def search_catalog(self, **kwargs: Any) -> list[dict[str, Any]]:
+                raise DjangoCatalogError("catalog unreachable")
+
+        monkeypatch.setattr("app.agents.tools.get_django_api_service", lambda: _DownDjango())
+
+        result = await execute_tool(
+            "browse_catalog",
+            {"limit": 3},
+            allowed_tools={"browse_catalog"},
+        )
+
+        assert result["status"] == "error"
+        assert result["items"] == []
+        assert "catalog unreachable" in result["error"]

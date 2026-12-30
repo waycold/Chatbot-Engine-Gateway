@@ -153,12 +153,13 @@ class TestEcommerceAgentToolExposure:
         assert SQL_SANDBOX_TOOL_NAME not in names
         assert names == {declaration["name"] for declaration in CATALOG_RAG_TOOL_DECLARATIONS}
 
-    def test_ecommerce_declares_exactly_the_five_catalog_tools(self) -> None:
+    def test_ecommerce_declares_exactly_the_six_catalog_tools(self) -> None:
         """Protects against an analytics tool quietly joining the public agent's set."""
         names = {d["name"] for d in EcommerceAgent().get_tool_declarations(make_request("hola"))}
 
         assert names == {
             "semantic_catalog_search",
+            "browse_catalog",
             "check_stock_and_price",
             "find_similar_products",
             "list_catalog_facets",

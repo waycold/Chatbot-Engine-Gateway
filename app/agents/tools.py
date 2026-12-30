@@ -5,7 +5,7 @@ from app.services.catalog_search import (
     find_similar_products_with_fallback,
     semantic_catalog_search_with_fallback,
 )
-from app.services.django_api import get_django_api_service
+from app.services.django_api import DjangoCatalogError, get_django_api_service
 
 logger = logging.getLogger("ai_gateway.agents.tools")
 
@@ -300,6 +300,40 @@ CATALOG_RAG_TOOL_DECLARATIONS = [
             },
         },
     },
+    {
+        "name": "browse_catalog",
+        "description": (
+            "Browses products directly from the catalog without requiring a semantic query. "
+            "Use for general requests like 'show me some products', 'what do you sell?', or "
+            "'cheapest items in category X'. Supports exact price sorting and optional filters."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "category": {
+                    "type": "STRING",
+                    "description": "EXACT category name from available catalog facets (optional).",
+                },
+                "brand": {
+                    "type": "STRING",
+                    "description": "EXACT brand name from available catalog facets (optional).",
+                },
+                "in_stock_only": {
+                    "type": "BOOLEAN",
+                    "description": "When true, excludes out-of-stock products. Default true.",
+                },
+                "sort_by": {
+                    "type": "STRING",
+                    "description": "Sort order: 'featured', 'price_asc', or 'price_desc'. Default 'featured'.",
+                    "enum": ["featured", "price_asc", "price_desc"],
+                },
+                "limit": {
+                    "type": "INTEGER",
+                    "description": "Maximum results to return. Default 8, max 20.",
+                },
+            },
+        },
+    },
 ]
 
 # Full catalogue of dispatchable tools. Note this is the union of what EXISTS, never of
@@ -321,6 +355,7 @@ TOOL_PROGRESS_LABELS: dict[str, str] = {
     "find_similar_products": "Finding similar products...",
     "list_catalog_facets": "Retrieving categories and brands...",
     "get_product_reviews": "Checking product reviews...",
+    "browse_catalog": "Browsing catalog...",
 }
 
 DEFAULT_TOOL_PROGRESS_LABEL = "Querying data..."
@@ -483,6 +518,46 @@ async def execute_tool(
 
         elif tool_name == "list_catalog_facets":
             return await django_service.get_catalog_facets(facet=tool_args.get("facet", "both"))
+
+        elif tool_name == "browse_catalog":
+            limit = max(1, min(int(tool_args.get("limit") or 8), 20))
+            in_stock_only = bool(tool_args.get("in_stock_only", True))
+            sort_by = str(tool_args.get("sort_by") or "featured").strip().lower()
+            brand_filter = str(tool_args.get("brand")).strip().lower() if tool_args.get("brand") else None
+
+            try:
+                raw_items = await django_service.search_catalog(
+                    query=None,
+                    category=tool_args.get("category"),
+                    limit=min(max(limit * 3, 20), 50),
+                )
+            except DjangoCatalogError as exc:
+                return {"status": "error", "error": str(exc), "items": []}
+
+            items = list(raw_items) if isinstance(raw_items, list) else []
+            if brand_filter:
+                items = [
+                    item for item in items
+                    if isinstance(item, dict) and str(item.get("brand") or "").strip().lower() == brand_filter
+                ]
+            if in_stock_only:
+                items = [
+                    item for item in items
+                    if isinstance(item, dict) and int(item.get("stock") or 0) > 0
+                ]
+
+            if sort_by == "price_asc":
+                items.sort(key=lambda item: float(item.get("price") or 0.0))
+            elif sort_by == "price_desc":
+                items.sort(key=lambda item: float(item.get("price") or 0.0), reverse=True)
+
+            items = items[:limit]
+            return {
+                "status": "success",
+                "count": len(items),
+                "items": items,
+                "engine": "catalog_browse",
+            }
 
         elif tool_name == SQL_SANDBOX_TOOL_NAME:
             return await django_service.execute_raw_sql_sandbox(

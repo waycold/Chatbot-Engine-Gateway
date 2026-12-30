@@ -95,7 +95,7 @@ class Settings(BaseSettings):
         ),
     )
     EMBEDDING_BATCH_LIMIT: int = Field(
-        default=20,
+        default=50,
         description="Maximum number of pending embedding tasks pulled per ingestion run",
     )
 

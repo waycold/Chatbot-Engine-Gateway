@@ -68,7 +68,7 @@ class EcommerceAgent(BaseAgent):
             request: The incoming chat request.
 
         Returns:
-            A fresh copy of the five catalog retrieval tool declarations.
+            A fresh copy of the six catalog retrieval tool declarations.
         """
         # Return a copy, never the module-level list itself. Handing out the shared object
         # from a security-critical function means any caller that appends to the returned
@@ -84,6 +84,7 @@ class EcommerceAgent(BaseAgent):
             "1. Company information, payment methods, financing, shipping policies, returns, and warranties (using the Policies and Knowledge Base section).\n"
             "2. Product search, technical specifications, exact prices, currencies, stock availability, and public customer reviews (using your live catalog tools).\n\n"
             "Available tools:\n"
+            "- `browse_catalog`: Browse products directly with optional category, brand, stock, and price-sorting filters (prefer for general requests like 'show me some products', 'what do you sell?', or 'cheapest items in category X').\n"
             "- `semantic_catalog_search`: Search products by natural-language intent and optional metadata filters.\n"
             "- `find_similar_products`: Find semantically similar products for cross-sell or 'something like X' queries.\n"
             "- `check_stock_and_price`: Retrieve exact, real-time stock and price directly from the database.\n"
@@ -100,7 +101,10 @@ class EcommerceAgent(BaseAgent):
             "stating ANY availability or price to the user, even if `semantic_catalog_search` "
             "already returned those values. Semantic search optimizes recall and is NOT the ground truth "
             "for live stock or price: those values may have changed between indexing and this "
-            "instant. Never invent or assume stock, price, or currency; if not verified, do not assert it.\n"
+            "instant. Never invent or assume stock, price, or currency; if not verified, do not assert it. "
+            "When the user asks whether a specific product is in stock or available, search with "
+            "`in_stock_only=false` so out-of-stock items are still found, and then verify live stock "
+            "and price with `check_stock_and_price`.\n"
             "2. MANDATORY DEGRADATION DISCLOSURE: If ANY tool result contains "
             "`status: \"degraded\"`, your reply MUST OPEN by stating in plain language that there was a "
             "technical issue querying the catalog and results may be incomplete, "
