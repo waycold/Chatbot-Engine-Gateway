@@ -31,4 +31,5 @@ globs: "app/agents/**, app/api/**, app/core/**, app/services/django_api.py, test
 
 ## Backend Boundary (`TODO(hallazgo-D)`)
 
-- Do **not** add `dimension="product"` or `sort_by` parameters in `app/agents/tools.py` without coordinated deployment in `ecommerce_Django`.
+- `hallazgo-D` (`dimension="product"` -> `group_by="product"`, `sort_by`, `order_by`) is now wired in `app/agents/tools.py` matching `ecommerce_Django` (`analytics/query/` and `analytics/margins/`).
+- Do **not** add further new analytics endpoints or query parameters in `app/agents/tools.py` without coordinated deployment and contract handoff via `ecommerce_Django/DEVELOPMENT.md`.

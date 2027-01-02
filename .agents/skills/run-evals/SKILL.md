@@ -1,6 +1,6 @@
 ---
 name: run-evals
-description: Runs the Promptfoo LLM evaluation suites (hermetic 45-case suite and live 10-case smoke suite) for Chatbot-Engine-Gateway, checks harness integrity offline, and diagnoses Gateway failures from eval outputs and logs. Use when running evals, validating prompt or tool changes against live Gemini, or diagnosing live/staging Gateway issues.
+description: Runs the Promptfoo LLM evaluation suites (hermetic 45-case suite and live 12-case smoke suite) for Chatbot-Engine-Gateway, checks harness integrity offline, and diagnoses Gateway failures from eval outputs and logs. Use when running evals, validating prompt or tool changes against live Gemini, or diagnosing live/staging Gateway issues.
 ---
 
 # Run Evals (`Chatbot-Engine-Gateway`)
@@ -32,7 +32,7 @@ Verify both local servers (`evals.fake_backends:app` on `:8100` and `app.main:ap
 
 ### 2. Hermetic Live-LLM Suite (45 Cases)
 
-Starts deterministic local fake backends (Django + external Portfolio Markdown, `ENABLE_MOCK_FALLBACK=false`, `*_TTL_SECONDS=0`, high rate limits) and runs real Gemini against them via Promptfoo:
+Starts deterministic local fake backends (Django + external Portfolio Markdown, `ENABLE_MOCK_FALLBACK=false`, `*_TTL_SECONDS=0`, high rate limits; in-memory read-only SQLite DB seeded from `catalog_fixture.json` with PostgreSQL-compatible `information_schema.tables`/`columns`, strict `sql_query` payload key, `401`/`403` staff auth on analytics/SQL endpoints, `group_by`-aware `analytics/margins/`, and `X-Internal-Secret` enforcement) and runs real Gemini against them via Promptfoo:
 
 ```powershell
 .\venv\Scripts\python.exe evals\run_hermetic_evals.py --no-cache -o evals\last_hermetic_results.json
@@ -48,9 +48,9 @@ Useful filters (forwarded to Promptfoo):
 .\venv\Scripts\python.exe evals\run_hermetic_evals.py --fake-port 8110 --gateway-port 8011
 ```
 
-### 3. Live Smoke Suite Against Staging/Production (10 Cases)
+### 3. Live Smoke Suite Against Staging/Production (12 Cases)
 
-Never commit `EVAL_STAFF_TOKEN`; export it in the current shell session only:
+Covers public ecommerce/portfolio flows plus hardened staff analytics checks (`live-an-02` sales analytics with numeric output & error-apology rejection, `live-an-03` `get_product_profitability` lowest margin by category, `live-an-04` `execute_raw_sql_sandbox` `information_schema` inspection). Never commit `EVAL_STAFF_TOKEN`; export it in the current shell session only:
 
 ```powershell
 $env:GATEWAY_URL="https://<your-gateway-host>"
@@ -72,11 +72,11 @@ Invoke-RestMethod -Uri "$env:GATEWAY_URL/health/details" | ConvertTo-Json -Depth
   ```
 - Inspect common failure signatures:
   - **`metadata.tools_used` empty + apology:** Tool loop returned `""` (check `generate_raw()` logs for `400 INVALID_ARGUMENT`, missing `thought_signature`, `429` quota, or invalid `GEMINI_API_KEY`).
-  - **`HTTP 401`/`403` on `live-an-02`:** Verify `EVAL_STAFF_TOKEN` is a valid Django staff JWT (`is_staff=true` / `is_superuser=true`), not `INTERNAL_API_SECRET`.
+  - **`HTTP 401`/`403` on `live-an-02` / `live-an-03` / `live-an-04`:** Verify `EVAL_STAFF_TOKEN` is a valid Django staff JWT (`is_staff=true` / `is_superuser=true`), not `INTERNAL_API_SECRET`.
   - **`status: "degraded"` unexpected:** Check `/health/details` (`redis_healthy`, `django_healthy`, `gemini_configured`) and `GET /api/v1/internal/search/stats` (with `X-Internal-Secret`).
   - **Cache masking faults in hermetic mode:** `run_hermetic_evals.py` pins `*_TTL_SECONDS=0`; confirm you launched the Gateway via the launcher rather than manually.
   - **Prompt or marker leak:** Check `defaultTest` assertions (`[Tool availability notice]`, `[Aviso de disponibilidad de herramientas]`, `INTERNAL SYSTEM DIRECTIVE`, `[Catalog Retrieval Health]`, `<<<TOOL_DATA:`, external Markdown images).
 
 ## Cleanup
 
-Delete temporary result JSON files before committing (`evals\last_hermetic_results.json`, `evals\last_live_results.json`), and never commit API keys, tokens, or `REDIS_URL` credentials.
+Temporary result JSON files (`evals/last_*.json`) are gitignored, but delete stale outputs (`evals\last_hermetic_results.json`, `evals\last_live_results.json`) when done and never commit API keys, tokens, or `REDIS_URL` credentials.
