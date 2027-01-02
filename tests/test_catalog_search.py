@@ -479,13 +479,17 @@ def assert_canonical_items(items: Any, context: str = "") -> None:
 
 
 @pytest.fixture
-def offline_service() -> DjangoAPIService:
+def offline_service(monkeypatch: pytest.MonkeyPatch) -> DjangoAPIService:
     """A real DjangoAPIService pointed at a dead port, so every local fallback runs.
 
     That is the path under test: these tests are about the shape the gateway itself
     produces from the shared fixture, not about what a Django that does not exist yet
-    would return.
+    would return. Because `conftest.py` pins `ENABLE_MOCK_FALLBACK=False` globally to
+    match production, this fixture explicitly opts into mock fallback mode.
     """
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ENABLE_MOCK_FALLBACK", True)
     return DjangoAPIService(base_url="http://127.0.0.1:9")
 
 
@@ -959,6 +963,9 @@ class TestFixtureLoaderDegradation:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
     ) -> None:
         """The contract holds on the degraded path too, or the fallback is not a fallback."""
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "ENABLE_MOCK_FALLBACK", True)
         self._load_from(monkeypatch, tmp_path / "gone.json")
         service = DjangoAPIService(base_url="http://127.0.0.1:9")
 

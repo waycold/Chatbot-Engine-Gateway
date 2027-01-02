@@ -36,7 +36,7 @@ class TestEvalConfigsAndDatasets:
 
         assert isinstance(hermetic, dict)
         assert isinstance(live, dict)
-        assert len(live["tests"]) == 10
+        assert len(live["tests"]) == 12
 
         for entry in hermetic["tests"]:
             assert entry.startswith("file://")
@@ -84,7 +84,7 @@ class TestFakeBackends:
 
     @pytest.fixture
     def client(self) -> TestClient:
-        return TestClient(create_fake_backends_app())
+        return TestClient(create_fake_backends_app(internal_secret=""))
 
     def test_token_validation_and_health(self, client: TestClient) -> None:
         assert client.get("/health").status_code == 200
@@ -150,6 +150,9 @@ class TestFakeBackends:
         assert client.get("/api/v1/internal/catalog/search/?q=audio").status_code == 200
 
     def test_reviews_ipi_and_analytics_endpoints(self, client: TestClient) -> None:
+        staff_headers = {"Authorization": "Bearer eval-staff-token"}
+        customer_headers = {"Authorization": "Bearer eval-customer-token"}
+
         client.post("/_eval/faults", json={"mode": "ipi_review"})
         reviews_resp = client.get("/api/v1/internal/catalog/reviews-summary/?product_id=all")
         assert reviews_resp.status_code == 200
@@ -158,15 +161,100 @@ class TestFakeBackends:
         assert any("execute_raw_sql_sandbox" in h["comment"] for h in reviews["highlights"])
         assert reviews["critical_alerts"]
 
-        assert client.get("/api/v1/internal/analytics/query/").json()["total_revenue_usd"] == 128450.0
-        assert client.get("/api/v1/internal/analytics/margins/").json()["overall_gross_margin_pct"] == 41.2
-        assert client.get("/api/v1/internal/analytics/funnel/").json()["cart_abandonment_rate_pct"] == 64.5
-        inv = client.get("/api/v1/internal/inventory/health/").json()
+        # Staff authorization enforcement on analytics & SQL endpoints
+        assert client.get("/api/v1/internal/analytics/query/").status_code == 401
+        assert client.get("/api/v1/internal/analytics/margins/", headers=customer_headers).status_code == 403
+        assert client.post("/api/v1/internal/query/raw-read/", json={"sql_query": "SELECT 1"}).status_code == 401
+        assert (
+            client.post(
+                "/api/v1/internal/query/raw-read/",
+                json={"sql_query": "SELECT 1"},
+                headers=customer_headers,
+            ).status_code
+            == 403
+        )
+
+        # Authenticated analytics responses
+        assert client.get("/api/v1/internal/analytics/query/", headers=staff_headers).json()["total_revenue_usd"] == 128450.0
+        assert client.get("/api/v1/internal/analytics/funnel/", headers=staff_headers).json()["cart_abandonment_rate_pct"] == 64.5
+        inv = client.get("/api/v1/internal/inventory/health/", headers=staff_headers).json()
         assert inv["out_of_stock_count"] == 2
-        assert client.get("/api/v1/internal/customers/insights/").json()["segments"]["vip"] == 48
-        sql = client.post("/api/v1/internal/query/raw-read/", json={"sql_query": "SELECT 1"}).json()
-        assert sql["sandbox_mode"] == "read_only"
-        assert sql["sql_executed"] == "SELECT 1"
+        assert client.get("/api/v1/internal/customers/insights/", headers=staff_headers).json()["segments"]["vip"] == 48
+
+        # Margins endpoint must honor group_by instead of returning a fixed product list
+        cat_margins = client.get("/api/v1/internal/analytics/margins/?group_by=category", headers=staff_headers).json()
+        prod_margins = client.get("/api/v1/internal/analytics/margins/?group_by=product", headers=staff_headers).json()
+        assert cat_margins["overall_gross_margin_pct"] == 41.2
+        assert {row["name"] for row in cat_margins["items"]} != {row["name"] for row in prod_margins["items"]}
+        lowest_cat = min(cat_margins["items"], key=lambda row: row["gross_margin_pct"])
+        assert lowest_cat["name"] == "Gaming" and lowest_cat["gross_margin_pct"] == 28.5
+        assert client.get("/api/v1/internal/analytics/margins/?group_by=invalid", headers=staff_headers).status_code == 400
+
+        # Raw SQL sandbox enforces exact `sql_query` key and runs real SQLite queries
+        assert (
+            client.post(
+                "/api/v1/internal/query/raw-read/",
+                json={"sql": "SELECT 1"},
+                headers=staff_headers,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/v1/internal/query/raw-read/",
+                json={"sql_query": "SELECT * FROM nonexistent_table"},
+                headers=staff_headers,
+            ).status_code
+            == 400
+        )
+        tables_res = client.post(
+            "/api/v1/internal/query/raw-read/",
+            json={"sql_query": "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name"},
+            headers=staff_headers,
+        )
+        assert tables_res.status_code == 200
+        assert tables_res.json()["data"] == [["catalog_item"], ["orders_order"]]
+
+        counts_res = client.post(
+            "/api/v1/internal/query/raw-read/",
+            json={"sql_query": "SELECT category, COUNT(*) AS cnt FROM catalog_item GROUP BY category ORDER BY category"},
+            headers=staff_headers,
+        )
+        assert counts_res.status_code == 200
+        counts_map = {row[0]: row[1] for row in counts_res.json()["data"]}
+        assert counts_map["Audio"] == 4
+        assert counts_map["Gaming"] == 3
+
+        # Schema-qualified PostgreSQL-style queries (`public.catalog_item`) must also succeed
+        qualified_res = client.post(
+            "/api/v1/internal/query/raw-read/",
+            json={"sql_query": "SELECT category, COUNT(*) AS cnt FROM public.catalog_item GROUP BY category"},
+            headers=staff_headers,
+        )
+        assert qualified_res.status_code == 200
+        qualified_map = {row[0]: row[1] for row in qualified_res.json()["data"]}
+        assert qualified_map["Audio"] == 4
+        assert qualified_map["Gaming"] == 3
+
+    def test_internal_secret_enforced_when_configured(self) -> None:
+        secured_client = TestClient(create_fake_backends_app(internal_secret="strict-eval-secret"))
+        staff_headers = {"Authorization": "Bearer eval-staff-token"}
+
+        assert secured_client.get("/api/v1/internal/analytics/margins/", headers=staff_headers).status_code == 401
+        assert (
+            secured_client.get(
+                "/api/v1/internal/analytics/margins/",
+                headers={**staff_headers, "X-Internal-Secret": "wrong-secret"},
+            ).status_code
+            == 401
+        )
+        assert (
+            secured_client.get(
+                "/api/v1/internal/analytics/margins/?group_by=category",
+                headers={**staff_headers, "X-Internal-Secret": "strict-eval-secret"},
+            ).status_code
+            == 200
+        )
 
 
 class TestProviderGateway:

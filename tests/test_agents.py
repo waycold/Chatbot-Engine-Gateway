@@ -504,13 +504,47 @@ class TestEcommerceAgentAdvancedTools:
 
     @pytest.mark.asyncio
     async def test_ecommerce_agent_semantic_search_direct(self) -> None:
-        """Verifies semantic search functionality directly on Django service."""
+        """Verifies semantic search wire call and response item shaping on Django service."""
+        import httpx
         from app.services.django_api import get_django_api_service
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/api/v1/internal/catalog/semantic-search/"
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "query": "wireless noise-canceling headphones",
+                    "count": 1,
+                    "items": [
+                        {
+                            "id": 1,
+                            "title": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones",
+                            "slug": "sony-wh-1000xm5-wireless-noise-canceling-headphones",
+                            "price": 348.0,
+                            "stock": 24,
+                            "brand": "Sony",
+                            "category": "Audio",
+                            "semantic_score": 0.94,
+                        }
+                    ],
+                },
+            )
+
         service = get_django_api_service()
-        results = await service.semantic_catalog_search(
-            query="wireless noise-canceling headphones",
-            top_k=2,
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(handler),
         )
+        try:
+            results = await service.semantic_catalog_search(
+                query="wireless noise-canceling headphones",
+                top_k=2,
+            )
+        finally:
+            await service.close()
+
         assert results["status"] == "success"
         assert len(results["items"]) <= 2
         # `title` is the canonical field; `name` is the deprecated mirror the widget

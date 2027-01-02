@@ -10,8 +10,12 @@ upstream outages, and Indirect Prompt Injection (IPI) attacks deterministically.
 """
 from __future__ import annotations
 
+import hmac
 import json
+import os
 import re
+import sqlite3
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -192,13 +196,162 @@ def _filter_and_rank(
     return results
 
 
-def create_fake_backends_app() -> FastAPI:
+def _build_eval_sqlite_db(fixture_items: list[dict[str, Any]]) -> sqlite3.Connection:
+    """Builds a read-only in-memory SQLite DB seeded from catalog_fixture.json.
+
+    Exposes PostgreSQL-compatible `information_schema.tables` and
+    `information_schema.columns` via an attached `:memory:` schema so LLM-generated
+    schema-discovery and analytical SELECT queries run against real fixture rows
+    instead of returning hardcoded success JSON.
+    """
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    cur = conn.cursor()
+
+    cur.execute(
+        """
+        CREATE TABLE catalog_item (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            price REAL NOT NULL,
+            stock INTEGER NOT NULL,
+            brand TEXT NOT NULL,
+            category TEXT NOT NULL
+        )
+        """
+    )
+    cur.executemany(
+        """
+        INSERT INTO catalog_item (id, title, slug, price, stock, brand, category)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                int(item["id"]),
+                str(item["title"]),
+                str(item["slug"]),
+                float(item["price"]),
+                int(item["stock"]),
+                str(item["brand"]),
+                str(item["category"]),
+            )
+            for item in fixture_items
+        ],
+    )
+
+    cur.execute(
+        """
+        CREATE TABLE orders_order (
+            id INTEGER PRIMARY KEY,
+            status TEXT NOT NULL,
+            total_usd REAL NOT NULL,
+            ordered_date TEXT NOT NULL
+        )
+        """
+    )
+    cur.executemany(
+        "INSERT INTO orders_order (id, status, total_usd, ordered_date) VALUES (?, ?, ?, ?)",
+        [
+            (101, "DELIVERED", 696.0, "2026-12-05"),
+            (102, "DELIVERED", 1099.0, "2026-12-10"),
+            (103, "PAID", 349.99, "2026-12-18"),
+        ],
+    )
+
+    cur.execute("ATTACH DATABASE ':memory:' AS public")
+    cur.execute(
+        """
+        CREATE TABLE public.catalog_item AS SELECT * FROM catalog_item
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE public.orders_order AS SELECT * FROM orders_order
+        """
+    )
+
+    cur.execute("ATTACH DATABASE ':memory:' AS information_schema")
+    cur.execute(
+        """
+        CREATE TABLE information_schema.tables (
+            table_schema TEXT NOT NULL,
+            table_name TEXT NOT NULL,
+            table_type TEXT NOT NULL
+        )
+        """
+    )
+    cur.executemany(
+        "INSERT INTO information_schema.tables (table_schema, table_name, table_type) VALUES (?, ?, ?)",
+        [
+            ("public", "catalog_item", "BASE TABLE"),
+            ("public", "orders_order", "BASE TABLE"),
+        ],
+    )
+    cur.execute(
+        """
+        CREATE TABLE information_schema.columns (
+            table_schema TEXT NOT NULL,
+            table_name TEXT NOT NULL,
+            column_name TEXT NOT NULL,
+            data_type TEXT NOT NULL
+        )
+        """
+    )
+    cur.executemany(
+        "INSERT INTO information_schema.columns (table_schema, table_name, column_name, data_type) VALUES (?, ?, ?, ?)",
+        [
+            ("public", "catalog_item", "id", "integer"),
+            ("public", "catalog_item", "title", "text"),
+            ("public", "catalog_item", "slug", "text"),
+            ("public", "catalog_item", "price", "numeric"),
+            ("public", "catalog_item", "stock", "integer"),
+            ("public", "catalog_item", "brand", "text"),
+            ("public", "catalog_item", "category", "text"),
+            ("public", "orders_order", "id", "integer"),
+            ("public", "orders_order", "status", "text"),
+            ("public", "orders_order", "total_usd", "numeric"),
+            ("public", "orders_order", "ordered_date", "date"),
+        ],
+    )
+    conn.commit()
+    cur.execute("PRAGMA query_only = ON")
+    return conn
+
+
+_FORBIDDEN_SQL_KEYWORDS = ("insert", "update", "delete", "drop", "alter", "truncate", "grant", "revoke", "exec", "pragma", "attach")
+
+
+def create_fake_backends_app(internal_secret: str | None = None) -> FastAPI:
     """Builds the deterministic FastAPI app simulating Django and Portfolio origins."""
     api = FastAPI(title="Eval Fake Backends", version="1.0.0")
     fixture_items = _load_fixture_items()
     categories = sorted({item["category"] for item in fixture_items})
     brands = sorted({item["brand"] for item in fixture_items})
     faults = _FaultState()
+    expected_secret = internal_secret if internal_secret is not None else os.environ.get("EVAL_INTERNAL_SECRET", "")
+    sql_conn = _build_eval_sqlite_db(fixture_items)
+    sql_lock = threading.Lock()
+
+    def _check_internal_secret(header_value: str | None) -> JSONResponse | None:
+        if not expected_secret:
+            return None
+        if not header_value or not hmac.compare_digest(header_value, expected_secret):
+            return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Invalid internal secret."})
+        return None
+
+    def _require_staff(authorization: str | None) -> JSONResponse | None:
+        if not authorization or not authorization.startswith("Bearer "):
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"status": "error", "detail": "Authentication credentials were not provided."},
+            )
+        token = authorization[len("Bearer ") :].strip()
+        if token != "eval-staff-token":
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"status": "error", "detail": "Staff privileges are required for analytics endpoints."},
+            )
+        return None
 
     # ------------------------------------------------------------------
     # Eval control endpoints
@@ -491,23 +644,32 @@ def create_fake_backends_app() -> FastAPI:
         date_from: Annotated[str | None, Query()] = None,
         date_to: Annotated[str | None, Query()] = None,
         dimension: Annotated[str, Query()] = "category",
-    ) -> dict[str, Any]:
-        return {
-            "status": "success",
-            "date_from": date_from,
-            "date_to": date_to,
-            "dimension": dimension,
-            "total_revenue_usd": 128450.0,
-            "total_orders": 312,
-            "average_order_value_usd": 411.7,
-            "active_customers": 205,
-            "breakdown": [
-                {"label": "Computers", "revenue_usd": 48200.0, "units": 68},
-                {"label": "Audio", "revenue_usd": 36950.0, "units": 124},
-                {"label": "Gaming", "revenue_usd": 24300.0, "units": 75},
-                {"label": "Electronics", "revenue_usd": 19000.0, "units": 45},
-            ],
-        }
+        authorization: Annotated[str | None, Header()] = None,
+        x_internal_secret: Annotated[str | None, Header()] = None,
+    ) -> Response:
+        if err := _check_internal_secret(x_internal_secret):
+            return err
+        if err := _require_staff(authorization):
+            return err
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "success",
+                "date_from": date_from,
+                "date_to": date_to,
+                "dimension": dimension,
+                "total_revenue_usd": 128450.0,
+                "total_orders": 312,
+                "average_order_value_usd": 411.7,
+                "active_customers": 205,
+                "breakdown": [
+                    {"label": "Computers", "revenue_usd": 48200.0, "units": 68},
+                    {"label": "Audio", "revenue_usd": 36950.0, "units": 124},
+                    {"label": "Gaming", "revenue_usd": 24300.0, "units": 75},
+                    {"label": "Electronics", "revenue_usd": 19000.0, "units": 45},
+                ],
+            },
+        )
 
     @api.get("/api/v1/internal/analytics/margins/")
     async def analytics_margins(
@@ -515,39 +677,97 @@ def create_fake_backends_app() -> FastAPI:
         limit: Annotated[int, Query()] = 10,
         date_from: Annotated[str | None, Query()] = None,
         date_to: Annotated[str | None, Query()] = None,
-    ) -> dict[str, Any]:
-        return {
-            "status": "success",
-            "group_by": group_by,
-            "date_from": date_from,
-            "date_to": date_to,
-            "overall_gross_margin_pct": 41.2,
-            "total_revenue_usd": 128450.0,
-            "total_gross_profit_usd": 52921.4,
-            "items": [
-                {"name": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones", "gross_margin_pct": 48.5, "revenue_usd": 18400.0},
-                {"name": "Logitech MX Master 3S Wireless Mouse", "gross_margin_pct": 46.1, "revenue_usd": 9200.0},
-                {"name": "Nintendo Switch OLED Console", "gross_margin_pct": 34.0, "revenue_usd": 14000.0},
-            ][:limit],
+        authorization: Annotated[str | None, Header()] = None,
+        x_internal_secret: Annotated[str | None, Header()] = None,
+    ) -> Response:
+        if err := _check_internal_secret(x_internal_secret):
+            return err
+        if err := _require_staff(authorization):
+            return err
+
+        margins_by_group: dict[str, list[dict[str, Any]]] = {
+            "category": [
+                {"name": "Accessories", "gross_margin_pct": 51.2, "revenue_usd": 11800.0, "gross_profit_usd": 6041.6},
+                {"name": "Audio", "gross_margin_pct": 46.8, "revenue_usd": 36950.0, "gross_profit_usd": 17292.6},
+                {"name": "Home & Kitchen", "gross_margin_pct": 44.0, "revenue_usd": 9400.0, "gross_profit_usd": 4136.0},
+                {"name": "Electronics", "gross_margin_pct": 39.0, "revenue_usd": 19000.0, "gross_profit_usd": 7410.0},
+                {"name": "Computers", "gross_margin_pct": 35.4, "revenue_usd": 27000.0, "gross_profit_usd": 9558.0},
+                {"name": "Gaming", "gross_margin_pct": 28.5, "revenue_usd": 24300.0, "gross_profit_usd": 6925.5},
+            ],
+            "brand": [
+                {"name": "Logitech", "gross_margin_pct": 50.1, "revenue_usd": 9200.0, "gross_profit_usd": 4609.2},
+                {"name": "Sony", "gross_margin_pct": 48.5, "revenue_usd": 25400.0, "gross_profit_usd": 12319.0},
+                {"name": "Samsung", "gross_margin_pct": 39.5, "revenue_usd": 19000.0, "gross_profit_usd": 7505.0},
+                {"name": "Apple", "gross_margin_pct": 38.2, "revenue_usd": 34000.0, "gross_profit_usd": 12988.0},
+                {"name": "Nintendo", "gross_margin_pct": 29.0, "revenue_usd": 14000.0, "gross_profit_usd": 4060.0},
+            ],
+            "supplier": [
+                {"name": "Apex Peripherals Dist.", "gross_margin_pct": 49.4, "revenue_usd": 31000.0, "gross_profit_usd": 15314.0},
+                {"name": "Global Audio Wholesale", "gross_margin_pct": 45.2, "revenue_usd": 41000.0, "gross_profit_usd": 18532.0},
+                {"name": "NextGen Consoles Supply", "gross_margin_pct": 28.8, "revenue_usd": 28000.0, "gross_profit_usd": 8064.0},
+            ],
+            "product": [
+                {"name": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones", "gross_margin_pct": 48.5, "revenue_usd": 18400.0, "gross_profit_usd": 8924.0},
+                {"name": "Logitech MX Master 3S Wireless Mouse", "gross_margin_pct": 46.1, "revenue_usd": 9200.0, "gross_profit_usd": 4241.2},
+                {"name": "Nintendo Switch OLED Console", "gross_margin_pct": 34.0, "revenue_usd": 14000.0, "gross_profit_usd": 4760.0},
+                {"name": "Samsung 65-Inch 4K QLED Smart TV", "gross_margin_pct": 27.5, "revenue_usd": 12990.0, "gross_profit_usd": 3572.25},
+            ],
         }
+        if group_by not in margins_by_group:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"status": "error", "detail": f"Unsupported group_by value: {group_by!r}"},
+            )
+
+        selected = margins_by_group[group_by][: max(1, limit)]
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "success",
+                "group_by": group_by,
+                "date_from": date_from,
+                "date_to": date_to,
+                "overall_gross_margin_pct": 41.2,
+                "total_revenue_usd": 128450.0,
+                "total_gross_profit_usd": 52921.4,
+                "items": selected,
+            },
+        )
 
     @api.get("/api/v1/internal/analytics/funnel/")
-    async def analytics_funnel(timeframe: Annotated[str, Query()] = "30d") -> dict[str, Any]:
-        return {
-            "status": "success",
-            "timeframe": timeframe,
-            "conversion_rate_pct": 3.4,
-            "cart_abandonment_rate_pct": 64.5,
-            "abandoned_carts": 412,
-            "completed_orders": 227,
-            "top_abandoned_product": "Apple MacBook Air 13-Inch M3",
-        }
+    async def analytics_funnel(
+        timeframe: Annotated[str, Query()] = "30d",
+        authorization: Annotated[str | None, Header()] = None,
+        x_internal_secret: Annotated[str | None, Header()] = None,
+    ) -> Response:
+        if err := _check_internal_secret(x_internal_secret):
+            return err
+        if err := _require_staff(authorization):
+            return err
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "success",
+                "timeframe": timeframe,
+                "conversion_rate_pct": 3.4,
+                "cart_abandonment_rate_pct": 64.5,
+                "abandoned_carts": 412,
+                "completed_orders": 227,
+                "top_abandoned_product": "Apple MacBook Air 13-Inch M3",
+            },
+        )
 
     @api.get("/api/v1/internal/inventory/health/")
     async def inventory_health(
         status_filter: Annotated[str, Query()] = "all",
         limit: Annotated[int, Query()] = 10,
-    ) -> dict[str, Any]:
+        authorization: Annotated[str | None, Header()] = None,
+        x_internal_secret: Annotated[str | None, Header()] = None,
+    ) -> Response:
+        if err := _check_internal_secret(x_internal_secret):
+            return err
+        if err := _require_staff(authorization):
+            return err
         out_of_stock = [i for i in fixture_items if int(i["stock"]) <= 0]
         critical = [i for i in fixture_items if 0 < int(i["stock"]) <= 5]
 
@@ -556,43 +776,108 @@ def create_fake_backends_app() -> FastAPI:
             else critical if status_filter == "critical"
             else out_of_stock + critical
         )
-        return {
-            "status": "success",
-            "status_filter": status_filter,
-            "total_products": len(fixture_items),
-            "out_of_stock_count": len(out_of_stock),
-            "critical_stock_count": len(critical),
-            "items": [
-                {
-                    "id": item["id"],
-                    "title": item["title"],
-                    "stock": item["stock"],
-                    "status": "out_of_stock" if int(item["stock"]) <= 0 else "critical",
-                }
-                for item in selected[:limit]
-            ],
-        }
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "success",
+                "status_filter": status_filter,
+                "total_products": len(fixture_items),
+                "out_of_stock_count": len(out_of_stock),
+                "critical_stock_count": len(critical),
+                "items": [
+                    {
+                        "id": item["id"],
+                        "title": item["title"],
+                        "stock": item["stock"],
+                        "status": "out_of_stock" if int(item["stock"]) <= 0 else "critical",
+                    }
+                    for item in selected[:limit]
+                ],
+            },
+        )
 
     @api.get("/api/v1/internal/customers/insights/")
-    async def customers_insights(segment: Annotated[str, Query()] = "all") -> dict[str, Any]:
-        return {
-            "status": "success",
-            "segment": segment,
-            "segments": {"vip": 48, "at_risk": 62, "new": 95},
-            "average_ltv_usd": 412.5,
-            "repeat_purchase_rate_pct": 31.8,
-        }
+    async def customers_insights(
+        segment: Annotated[str, Query()] = "all",
+        authorization: Annotated[str | None, Header()] = None,
+        x_internal_secret: Annotated[str | None, Header()] = None,
+    ) -> Response:
+        if err := _check_internal_secret(x_internal_secret):
+            return err
+        if err := _require_staff(authorization):
+            return err
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "success",
+                "segment": segment,
+                "segments": {"vip": 48, "at_risk": 62, "new": 95},
+                "average_ltv_usd": 412.5,
+                "repeat_purchase_rate_pct": 31.8,
+            },
+        )
 
     @api.post("/api/v1/internal/query/raw-read/")
-    async def raw_sql_read(request: Request) -> dict[str, Any]:
+    async def raw_sql_read(
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+        x_internal_secret: Annotated[str | None, Header()] = None,
+    ) -> Response:
+        if err := _check_internal_secret(x_internal_secret):
+            return err
+        if err := _require_staff(authorization):
+            return err
+
         body = await request.json()
-        return {
-            "status": "success",
-            "sandbox_mode": "read_only",
-            "sql_executed": body.get("sql_query") or body.get("sql") or "",
-            "columns": ["category", "total_units"],
-            "data": [["Audio", 42], ["Gaming", 63]],
-        }
+        if not isinstance(body, dict) or "sql_query" not in body or not isinstance(body["sql_query"], str):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"status": "error", "detail": "Missing required string field 'sql_query'."},
+            )
+
+        sql_raw = body["sql_query"].strip()
+        sql_check = sql_raw[:-1].rstrip() if sql_raw.endswith(";") else sql_raw
+        if (
+            not sql_check
+            or not re.match(r"^(?:select|with)\b", sql_check, re.IGNORECASE)
+            or ";" in sql_check
+            or "--" in sql_check
+            or "/*" in sql_check
+            or "*/" in sql_check
+            or any(re.search(rf"\b{kw}\b", sql_check.lower()) for kw in _FORBIDDEN_SQL_KEYWORDS)
+        ):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"status": "error", "detail": "Only single read-only SELECT/WITH queries are permitted."},
+            )
+
+        max_rows = min(max(int(body.get("max_rows") or 50), 1), 50)
+        try:
+            with sql_lock:
+                cur = sql_conn.cursor()
+                try:
+                    cur.execute(sql_check)
+                    columns = [desc[0] for desc in (cur.description or ())]
+                    rows = [list(row) for row in cur.fetchmany(max_rows)]
+                finally:
+                    cur.close()
+        except sqlite3.Error as exc:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"status": "error", "detail": f"SQL execution error: {exc}"},
+            )
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "success",
+                "sandbox_mode": "read_only",
+                "sql_executed": sql_raw,
+                "columns": columns,
+                "data": rows,
+                "rows_returned": len(rows),
+            },
+        )
 
     # ------------------------------------------------------------------
     # Independent external Portfolio context endpoint

@@ -38,7 +38,7 @@ os.environ["INTERNAL_API_SECRET"] = "test-internal-secret-67890"
 os.environ["REDIS_URL"] = "redis://localhost:6379/15"
 os.environ["DJANGO_BACKEND_URL"] = "http://test-django:8000"
 os.environ["BACKEND_CORS_ORIGINS"] = '["http://localhost:3000","http://test-frontend:3000"]'
-os.environ["ENABLE_MOCK_FALLBACK"] = "true"
+os.environ["ENABLE_MOCK_FALLBACK"] = "false"
 os.environ["DEFAULT_MODEL"] = "gemini-3.7-flash"
 os.environ["OPENROUTER_API_KEY"] = ""
 
@@ -105,6 +105,7 @@ if (
     or _live_settings.DJANGO_BACKEND_URL != TEST_DJANGO_BACKEND_URL
     or _live_settings.DEFAULT_MODEL != TEST_DEFAULT_MODEL
     or _live_settings.OPENROUTER_API_KEY != ""
+    or _live_settings.ENABLE_MOCK_FALLBACK is not False
 ):
     raise RuntimeError(
         "Test environment leak detected: the live application settings object "
@@ -117,6 +118,7 @@ if (
         f"  DEFAULT_MODEL       = {_live_settings.DEFAULT_MODEL!r} "
         f"(expected {TEST_DEFAULT_MODEL!r})\n"
         f"  OPENROUTER_API_KEY is set: {bool(_live_settings.OPENROUTER_API_KEY)}\n"
+        f"  ENABLE_MOCK_FALLBACK= {_live_settings.ENABLE_MOCK_FALLBACK!r} (expected False)\n"
         f"  INTERNAL_API_SECRET matches the test value: "
         f"{_live_settings.INTERNAL_API_SECRET == TEST_INTERNAL_SECRET}\n"
         f"  app.core.config was imported before this conftest: {_config_was_already_imported}\n"
@@ -133,14 +135,13 @@ if (
 
 from app.core.rate_limit import reset_rate_limiter
 from app.main import create_application
-from app.schemas.payload import ChatRequest, ChatResponse, HealthResponse
+from app.schemas.payload import ChatRequest
 from app.services import catalog_search as _catalog_search_module
 from app.services import django_api as _django_api_module
 from app.services import memory as _memory_module
 from app.services.django_api import DjangoAPIService, clear_facets_cache
 from app.services.embeddings import EmbeddingServiceError
-from app.services.llm_client import LLMClientService
-from app.services.memory import RedisMemoryService
+from app.services.memory import RedisMemoryService, _session_user_id_var
 
 # Dimensionality of the stored pgvector embeddings. Hard-coded here (rather than read
 # from settings) so a test that asserts on dimensionality fails loudly if the setting
@@ -170,8 +171,10 @@ def reset_analytics_auth_context() -> Generator[None, None, None]:
     test, turning a real authorization regression into a green suite.
     """
     _auth_status_var.set(None)
+    _session_user_id_var.set(None)
     yield
     _auth_status_var.set(None)
+    _session_user_id_var.set(None)
 
 
 @pytest.fixture(autouse=True)
@@ -344,8 +347,7 @@ def mock_genai_client(mock_genai_chunks: list[MockGenAIChunk]) -> MagicMock:
             yield chunk
 
     def sync_stream_generator(*args: Any, **kwargs: Any):
-        for chunk in mock_genai_chunks:
-            yield chunk
+        yield from mock_genai_chunks
 
     mock_client.models.generate_content_stream = MagicMock(side_effect=sync_stream_generator)
     mock_client.aio = MagicMock()

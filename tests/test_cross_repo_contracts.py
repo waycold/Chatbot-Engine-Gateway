@@ -445,7 +445,7 @@ class TestOutboundDjangoAndFixtureContracts:
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(
             base_url=TEST_DJANGO_BACKEND_URL,
-            headers={"X-Internal-Secret": TEST_INTERNAL_SECRET},
+            headers=service._headers,
             transport=transport,
         ) as client:
             service._client = client
@@ -502,6 +502,182 @@ class TestOutboundDjangoAndFixtureContracts:
 
         assert captured[3]["path"] == "/api/v1/internal/catalog/facets/"
         assert captured[3]["params"] == {"facet": "both"}
+
+    @pytest.mark.asyncio
+    async def test_django_outbound_analytics_wire_contracts(self) -> None:
+        """Locks wire contracts for all 7 Analytics endpoints under ENABLE_MOCK_FALLBACK=False."""
+        captured: list[dict[str, Any]] = []
+        staff_token = "tok_staff_analytics_999"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            raw_body = request.content.decode("utf-8") if request.content else ""
+            captured.append(
+                {
+                    "method": request.method,
+                    "path": request.url.path,
+                    "params": dict(request.url.params),
+                    "secret": request.headers.get("X-Internal-Secret"),
+                    "authorization": request.headers.get("Authorization"),
+                    "json": json.loads(raw_body) if raw_body else None,
+                }
+            )
+            routes: dict[str, dict[str, Any]] = {
+                "/api/v1/internal/analytics/query/": {
+                    "status": "success",
+                    "dimension": "category",
+                    "total_revenue_usd": 128450.0,
+                    "breakdown": [{"label": "Audio", "revenue_usd": 36950.0}],
+                },
+                "/api/v1/internal/inventory/health/": {
+                    "status": "success",
+                    "status_filter": "critical",
+                    "items": [{"id": 14, "title": "Critical SKU", "stock": 2}],
+                },
+                "/api/v1/internal/analytics/margins/": {
+                    "status": "success",
+                    "group_by": "category",
+                    "overall_gross_margin_pct": 41.2,
+                    "items": [{"name": "Gaming", "gross_margin_pct": 28.5}],
+                },
+                "/api/v1/internal/analytics/funnel/": {
+                    "status": "success",
+                    "timeframe": "30d",
+                    "conversion_rate_pct": 3.4,
+                    "cart_abandonment_rate_pct": 64.5,
+                },
+                "/api/v1/internal/catalog/reviews-summary/": {
+                    "status": "success",
+                    "product_id": "42",
+                    "average_rating": 4.6,
+                    "total_reviews": 128,
+                },
+                "/api/v1/internal/customers/insights/": {
+                    "status": "success",
+                    "segment": "vip",
+                    "segments": {"vip": 48},
+                },
+                "/api/v1/internal/query/raw-read/": {
+                    "status": "success",
+                    "sandbox_mode": "read_only",
+                    "columns": ["category", "item_count"],
+                    "data": [["Audio", 3], ["Gaming", 3]],
+                    "rows_returned": 2,
+                },
+            }
+            payload = routes.get(request.url.path)
+            if payload is None:
+                return httpx.Response(404, json={"detail": "unexpected route"})
+            return httpx.Response(200, json=payload)
+
+        service = DjangoAPIService(base_url=TEST_DJANGO_BACKEND_URL, internal_secret=TEST_INTERNAL_SECRET)
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(
+            base_url=TEST_DJANGO_BACKEND_URL,
+            headers=service._headers,
+            transport=transport,
+        ) as client:
+            service._client = client
+
+            sales = await service.query_sales_analytics(
+                date_from="2026-11-01",
+                date_to="2026-11-30",
+                dimension="category",
+                user_token=staff_token,
+            )
+            inventory = await service.get_inventory_health(
+                status_filter="critical",
+                limit=15,
+                user_token=staff_token,
+            )
+            margins = await service.get_product_profitability(
+                group_by="category",
+                limit=8,
+                date_from="2026-11-01",
+                date_to="2026-11-30",
+                user_token=staff_token,
+            )
+            funnel = await service.get_funnel_and_cart_metrics(timeframe="30d", user_token=staff_token)
+            reviews = await service.get_customer_reviews_summary(
+                product_id="42",
+                sentiment="critical",
+                user_token=staff_token,
+            )
+            customers = await service.get_customer_segmentation(segment="vip", user_token=staff_token)
+            sql_res = await service.execute_raw_sql_sandbox(
+                sql_query="SELECT category, COUNT(*) AS item_count FROM catalog_item GROUP BY category",
+                max_rows=100,
+                user_token=staff_token,
+            )
+
+        assert all(res["status"] == "success" for res in (sales, inventory, margins, funnel, reviews, customers, sql_res))
+        assert len(captured) == 7
+        assert all(call["secret"] == TEST_INTERNAL_SECRET for call in captured)
+        assert all(call["authorization"] == f"Bearer {staff_token}" for call in captured)
+
+        assert captured[0]["method"] == "GET"
+        assert captured[0]["path"] == "/api/v1/internal/analytics/query/"
+        assert captured[0]["params"] == {
+            "dimension": "category",
+            "date_from": "2026-11-01",
+            "date_to": "2026-11-30",
+        }
+
+        assert captured[1]["method"] == "GET"
+        assert captured[1]["path"] == "/api/v1/internal/inventory/health/"
+        assert captured[1]["params"] == {"status_filter": "critical", "limit": "15"}
+
+        assert captured[2]["method"] == "GET"
+        assert captured[2]["path"] == "/api/v1/internal/analytics/margins/"
+        assert captured[2]["params"] == {
+            "group_by": "category",
+            "limit": "8",
+            "date_from": "2026-11-01",
+            "date_to": "2026-11-30",
+        }
+
+        assert captured[3]["method"] == "GET"
+        assert captured[3]["path"] == "/api/v1/internal/analytics/funnel/"
+        assert captured[3]["params"] == {"timeframe": "30d"}
+
+        assert captured[4]["method"] == "GET"
+        assert captured[4]["path"] == "/api/v1/internal/catalog/reviews-summary/"
+        assert captured[4]["params"] == {"sentiment": "critical", "product_id": "42"}
+
+        assert captured[5]["method"] == "GET"
+        assert captured[5]["path"] == "/api/v1/internal/customers/insights/"
+        assert captured[5]["params"] == {"segment": "vip"}
+
+        assert captured[6]["method"] == "POST"
+        assert captured[6]["path"] == "/api/v1/internal/query/raw-read/"
+        assert captured[6]["json"] == {
+            "sql_query": "SELECT category, COUNT(*) AS item_count FROM catalog_item GROUP BY category",
+            "max_rows": 50,
+        }
+
+    @pytest.mark.asyncio
+    async def test_django_analytics_non_200_returns_structured_error_without_fallback(self) -> None:
+        """Non-200 Django responses on Analytics routes must surface status='error', never fallback."""
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/internal/analytics/margins/":
+                return httpx.Response(403, json={"detail": "Staff permission required"})
+            if request.url.path == "/api/v1/internal/query/raw-read/":
+                return httpx.Response(500, json={"detail": "SQL execution failed"})
+            return httpx.Response(404, json={"detail": "unexpected"})
+
+        service = DjangoAPIService(base_url=TEST_DJANGO_BACKEND_URL, internal_secret=TEST_INTERNAL_SECRET)
+        async with httpx.AsyncClient(
+            base_url=TEST_DJANGO_BACKEND_URL,
+            headers=service._headers,
+            transport=httpx.MockTransport(handler),
+        ) as client:
+            service._client = client
+            margins_err = await service.get_product_profitability(group_by="category", user_token="tok")
+            sql_err = await service.execute_raw_sql_sandbox(sql_query="SELECT 1", user_token="tok")
+
+        assert margins_err["status"] == "error"
+        assert "HTTP 403" in margins_err["error"]
+        assert sql_err["status"] == "error"
+        assert "HTTP 500" in sql_err["error"]
 
     def test_catalog_fixture_seven_required_keys(self) -> None:
         raw = json.loads(CATALOG_FIXTURE_PATH.read_text(encoding="utf-8"))

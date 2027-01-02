@@ -211,6 +211,30 @@ BASE_CONTENTS: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": "what
 class TestToolLoopHappyPath:
     """Protects the single-tool-call round trip and its progress events."""
 
+    @pytest.fixture(autouse=True)
+    def _mock_catalog_facets_http(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Wires an HTTP 200 MockTransport for list_catalog_facets so tests run without mock fallback."""
+        import httpx
+
+        transport = httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200,
+                json={"status": "success", "facet": "both", "categories": ["Audio"], "brands": ["Sony"]},
+            )
+        )
+
+        def _facets_ensure_client(self_svc: DjangoAPIService) -> httpx.AsyncClient:
+            if self_svc._client is None or self_svc._client.is_closed:
+                self_svc._client = httpx.AsyncClient(
+                    base_url=self_svc.base_url,
+                    headers=self_svc._headers,
+                    timeout=self_svc.timeout,
+                    transport=transport,
+                )
+            return self_svc._client
+
+        monkeypatch.setattr(DjangoAPIService, "_ensure_client", _facets_ensure_client)
+
     @pytest.mark.asyncio
     async def test_tool_runs_and_final_text_is_returned(self) -> None:
         """Protects the core loop: request a tool, execute it, answer with prose.

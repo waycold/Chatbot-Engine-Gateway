@@ -132,8 +132,11 @@ class TestDjangoAPIService:
         assert results[0]["name"] == "Sony WH-1000XM5 Wireless Noise-Canceling Headphones"
 
     @pytest.mark.asyncio
-    async def test_django_api_service_search_catalog_scoring(self) -> None:
-        """Verifies search_catalog token scoring and match prioritization."""
+    async def test_django_api_service_search_catalog_scoring(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verifies local fallback search_catalog token scoring and match prioritization."""
+        monkeypatch.setattr(settings, "ENABLE_MOCK_FALLBACK", True)
         service = DjangoAPIService()
         results = await service.search_catalog(query="Headphones", limit=3)
         assert len(results) > 0
@@ -167,7 +170,9 @@ class TestDjangoAPIService:
         assert health["status"] == "error"
 
     @pytest.mark.asyncio
-    async def test_django_api_service_reuses_single_http_client_across_calls(self) -> None:
+    async def test_django_api_service_reuses_single_http_client_across_calls(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         """Proves exactly ONE httpx.AsyncClient is constructed across several calls to
         different DjangoAPIService methods, and that no call leaves the shared client
         closed -- the only real way to catch the closed-client regression this
@@ -185,6 +190,24 @@ class TestDjangoAPIService:
         each method below gets its own brand-new service first, before the combined
         multi-method reuse check at the end.
         """
+        def ok_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/internal/catalog/search/":
+                return httpx.Response(200, json={"items": []})
+            return httpx.Response(200, json={"status": "success", "items": [], "ranking": []})
+
+        ok_transport = httpx.MockTransport(ok_handler)
+
+        def _ok_ensure_client(self_svc: DjangoAPIService) -> httpx.AsyncClient:
+            if self_svc._client is None or self_svc._client.is_closed:
+                self_svc._client = httpx.AsyncClient(
+                    base_url=self_svc.base_url,
+                    headers=self_svc._headers,
+                    timeout=self_svc.timeout,
+                    transport=ok_transport,
+                )
+            return self_svc._client
+
+        monkeypatch.setattr(DjangoAPIService, "_ensure_client", _ok_ensure_client)
 
         async def call_first_and_inspect(method_name: str, kwargs: dict[str, Any]) -> tuple[int, bool]:
             """Calls `method_name` as the FIRST client-touching op on a fresh service.
@@ -251,29 +274,94 @@ class TestDjangoAPIService:
 # ==============================================================================
 
 class TestDjangoAPIExtendedEndpointsAndTools:
-    """Test suite for Ticket BE-05: 8 internal endpoints and LLM tools."""
+    """Test suite for Ticket BE-05: internal endpoints and LLM tools under ENABLE_MOCK_FALLBACK=False."""
+
+    @staticmethod
+    def _build_service(handler: Any) -> DjangoAPIService:
+        service = DjangoAPIService()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(handler),
+        )
+        return service
 
     @pytest.mark.asyncio
     async def test_query_sales_analytics(self) -> None:
-        """Verifies dynamic sales query endpoint."""
-        service = DjangoAPIService()
-        res = await service.query_sales_analytics(date_from="2026-07-01", date_to="2026-08-23", dimension="category")
+        """Verifies dynamic sales query endpoint wire request and response without mock fallback."""
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "date_from": "2026-07-01",
+                    "date_to": "2026-08-23",
+                    "dimension": "category",
+                    "aggregates": {"total_revenue_usd": 148500.0},
+                    "breakdown": [{"dimension_value": "Audio", "revenue_usd": 85000.0}],
+                },
+            )
+
+        service = self._build_service(handler)
+        try:
+            res = await service.query_sales_analytics(
+                date_from="2026-07-01",
+                date_to="2026-08-23",
+                dimension="category",
+                user_token="staff-jwt",
+            )
+        finally:
+            await service.close()
+
+        assert len(seen) == 1
+        assert seen[0].url.path == "/api/v1/internal/analytics/query/"
+        assert dict(seen[0].url.params) == {
+            "dimension": "category",
+            "date_from": "2026-07-01",
+            "date_to": "2026-08-23",
+        }
+        assert seen[0].headers.get("authorization") == "Bearer staff-jwt"
         assert res.get("status") == "success"
-        assert "aggregates" in res
-        assert res["aggregates"]["total_revenue_usd"] > 0
-        assert len(res["breakdown"]) > 0
+        assert res["aggregates"]["total_revenue_usd"] == 148500.0
+        assert len(res["breakdown"]) == 1
 
     @pytest.mark.asyncio
     async def test_get_inventory_health(self) -> None:
-        """Verifies inventory health endpoint."""
-        service = DjangoAPIService()
-        res = await service.get_inventory_health(status_filter="all", limit=5)
+        """Verifies inventory health endpoint wire request and response without mock fallback."""
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "total_products_tracked": 18,
+                    "items": [{"id": 9, "title": "Out of stock item", "stock": 0, "status": "out_of_stock"}],
+                },
+            )
+
+        service = self._build_service(handler)
+        try:
+            res = await service.get_inventory_health(status_filter="all", limit=5, user_token="staff-jwt")
+        finally:
+            await service.close()
+
+        assert len(seen) == 1
+        assert seen[0].url.path == "/api/v1/internal/inventory/health/"
+        assert dict(seen[0].url.params) == {"status_filter": "all", "limit": "5"}
+        assert seen[0].headers.get("authorization") == "Bearer staff-jwt"
         assert res.get("status") == "success"
-        assert "total_products_tracked" in res
-        assert len(res["items"]) > 0
+        assert res["total_products_tracked"] == 18
+        assert len(res["items"]) == 1
 
     @pytest.mark.asyncio
-    async def test_get_inventory_health_stock_matches_fixture_for_every_product(self) -> None:
+    async def test_get_inventory_health_stock_matches_fixture_for_every_product(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         """Cross-consistency regression: `get_inventory_health`'s fallback must report
         the SAME stock as `tests/fixtures/catalog_fixture.json` for every single product id, and
         must agree with the independent `verify_items` (live stock re-check) path too.
@@ -284,6 +372,7 @@ class TestDjangoAPIExtendedEndpointsAndTools:
         two that happened to be caught before, so any future re-introduction of a
         hand-invented inventory number fails here immediately.
         """
+        monkeypatch.setattr(settings, "ENABLE_MOCK_FALLBACK", True)
         fixture = json.loads(Path("tests/fixtures/catalog_fixture.json").read_text(encoding="utf-8"))
         fixture_items = fixture["items"]
         assert len(fixture_items) > 0
@@ -319,57 +408,194 @@ class TestDjangoAPIExtendedEndpointsAndTools:
 
     @pytest.mark.asyncio
     async def test_get_product_profitability(self) -> None:
-        """Verifies product profitability & gross margin endpoint."""
-        service = DjangoAPIService()
-        res = await service.get_product_profitability(group_by="product", limit=5)
+        """Verifies product profitability & gross margin endpoint wire request without mock fallback."""
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "group_by": "category",
+                    "overall_gross_margin_pct": 41.2,
+                    "ranking": [{"name": "Gaming", "margin_pct": 28.5, "revenue_usd": 24300.0}],
+                },
+            )
+
+        service = self._build_service(handler)
+        try:
+            res = await service.get_product_profitability(
+                group_by="category",
+                limit=5,
+                date_from="2026-11-01",
+                date_to="2026-11-30",
+                user_token="staff-jwt",
+            )
+        finally:
+            await service.close()
+
+        assert len(seen) == 1
+        assert seen[0].url.path == "/api/v1/internal/analytics/margins/"
+        assert dict(seen[0].url.params) == {
+            "group_by": "category",
+            "limit": "5",
+            "date_from": "2026-11-01",
+            "date_to": "2026-11-30",
+        }
+        assert seen[0].headers.get("authorization") == "Bearer staff-jwt"
         assert res.get("status") == "success"
-        assert "overall_gross_margin_pct" in res
-        assert len(res["ranking"]) > 0
+        assert res["overall_gross_margin_pct"] == 41.2
+        assert len(res["ranking"]) == 1
 
     @pytest.mark.asyncio
     async def test_get_funnel_and_cart_metrics(self) -> None:
-        """Verifies conversion funnel and cart abandonment endpoint."""
-        service = DjangoAPIService()
-        res = await service.get_funnel_and_cart_metrics(timeframe="30d")
+        """Verifies conversion funnel and cart abandonment endpoint wire request without mock fallback."""
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "timeframe": "30d",
+                    "funnel_stages": {"product_views": 1000, "completed_orders": 48},
+                    "cart_abandonment_rate_pct": 64.5,
+                },
+            )
+
+        service = self._build_service(handler)
+        try:
+            res = await service.get_funnel_and_cart_metrics(timeframe="30d", user_token="staff-jwt")
+        finally:
+            await service.close()
+
+        assert len(seen) == 1
+        assert seen[0].url.path == "/api/v1/internal/analytics/funnel/"
+        assert dict(seen[0].url.params) == {"timeframe": "30d"}
         assert res.get("status") == "success"
         assert "funnel_stages" in res
-        assert "cart_abandonment_rate_pct" in res
+        assert res["cart_abandonment_rate_pct"] == 64.5
 
     @pytest.mark.asyncio
     async def test_get_customer_reviews_summary(self) -> None:
-        """Verifies reviews sentiment and star rating summary endpoint."""
-        service = DjangoAPIService()
-        res = await service.get_customer_reviews_summary(sentiment="all")
+        """Verifies reviews sentiment and star rating summary endpoint without mock fallback."""
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200,
+                json={"status": "success", "average_rating": 4.6, "total_reviews": 128},
+            )
+
+        service = self._build_service(handler)
+        try:
+            res = await service.get_customer_reviews_summary(sentiment="all", user_token="staff-jwt")
+        finally:
+            await service.close()
+
+        assert len(seen) == 1
+        assert seen[0].url.path == "/api/v1/internal/catalog/reviews-summary/"
+        assert dict(seen[0].url.params) == {"sentiment": "all"}
         assert res.get("status") == "success"
-        assert "average_rating" in res
-        assert res["average_rating"] >= 4.0
+        assert res["average_rating"] == 4.6
 
     @pytest.mark.asyncio
     async def test_get_customer_segmentation(self) -> None:
-        """Verifies customer RFM insights endpoint."""
-        service = DjangoAPIService()
-        res = await service.get_customer_segmentation(segment="all")
+        """Verifies customer RFM insights endpoint wire request without mock fallback."""
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200,
+                json={"status": "success", "segments": {"vip": 48, "at_risk": 62}},
+            )
+
+        service = self._build_service(handler)
+        try:
+            res = await service.get_customer_segmentation(segment="all", user_token="staff-jwt")
+        finally:
+            await service.close()
+
+        assert len(seen) == 1
+        assert seen[0].url.path == "/api/v1/internal/customers/insights/"
+        assert dict(seen[0].url.params) == {"segment": "all"}
         assert res.get("status") == "success"
-        assert "segments" in res
-        assert "vip" in res["segments"]
+        assert res["segments"]["vip"] == 48
 
     @pytest.mark.asyncio
     async def test_semantic_catalog_search(self) -> None:
-        """Verifies conceptual semantic search endpoint."""
-        service = DjangoAPIService()
-        res = await service.semantic_catalog_search(query="programación y microservicios", top_k=3)
+        """Verifies conceptual semantic search endpoint wire request without mock fallback."""
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "items": [
+                        {
+                            "id": 1,
+                            "title": "Sony WH-1000XM5 Wireless Noise-Canceling Headphones",
+                            "slug": "sony-wh-1000xm5-wireless-noise-canceling-headphones",
+                            "price": 348.0,
+                            "stock": 24,
+                            "brand": "Sony",
+                            "category": "Audio",
+                            "semantic_score": 0.91,
+                        }
+                    ],
+                },
+            )
+
+        service = self._build_service(handler)
+        try:
+            res = await service.semantic_catalog_search(query="wireless headphones", top_k=3)
+        finally:
+            await service.close()
+
+        assert len(seen) == 1
+        assert seen[0].url.path == "/api/v1/internal/catalog/semantic-search/"
         assert res.get("status") == "success"
-        assert len(res["items"]) > 0
-        assert "semantic_score" in res["items"][0]
+        assert len(res["items"]) == 1
+        assert res["items"][0]["semantic_score"] == 0.91
 
     @pytest.mark.asyncio
     async def test_execute_raw_sql_sandbox_allowed_query(self) -> None:
-        """Verifies safe SELECT execution in sandbox."""
-        service = DjangoAPIService()
-        res = await service.execute_raw_sql_sandbox(sql_query="SELECT id, name, price FROM products LIMIT 5;", max_rows=5)
+        """Verifies safe SELECT execution sends exact `sql_query` wire payload without mock fallback."""
+        seen_bodies: list[dict[str, Any]] = []
+        seen_headers: list[dict[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/api/v1/internal/query/raw-read/"
+            seen_bodies.append(json.loads(request.content.decode("utf-8")))
+            seen_headers.append(dict(request.headers))
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "columns": ["id", "title", "price"],
+                    "data": [[1, "Sony WH-1000XM5", 348.0]],
+                    "rows_returned": 1,
+                },
+            )
+
+        service = self._build_service(handler)
+        sql = "SELECT id, title, price FROM catalog_item LIMIT 5;"
+        try:
+            res = await service.execute_raw_sql_sandbox(sql_query=sql, max_rows=5, user_token="staff-jwt")
+        finally:
+            await service.close()
+
+        assert seen_bodies == [{"sql_query": sql, "max_rows": 5}]
+        assert seen_headers[0].get("authorization") == "Bearer staff-jwt"
         assert res.get("status") == "success"
-        assert "columns" in res
-        assert "data" in res
+        assert res["columns"] == ["id", "title", "price"]
+        assert res["data"] == [[1, "Sony WH-1000XM5", 348.0]]
 
     @pytest.mark.asyncio
     async def test_execute_raw_sql_sandbox_rejects_dml_ddl(self) -> None:
@@ -390,9 +616,11 @@ class TestDjangoAPIExtendedEndpointsAndTools:
         privileged SQL console. The counts are asserted on all three sets so that a tool
         silently drifting between sets — especially INTO the analytics set — fails here.
         """
-        assert len(ANALYTICS_TOOL_DECLARATIONS) == 7
+        from app.services.django_api import get_django_api_service
+
+        assert len(ANALYTICS_TOOL_DECLARATIONS) == 8
         assert len(CATALOG_RAG_TOOL_DECLARATIONS) == 6
-        assert len(ALL_TOOL_DECLARATIONS) == 13
+        assert len(ALL_TOOL_DECLARATIONS) == 14
 
         analytics_names = {declaration["name"] for declaration in ANALYTICS_TOOL_DECLARATIONS}
         catalog_names = {declaration["name"] for declaration in CATALOG_RAG_TOOL_DECLARATIONS}
@@ -401,19 +629,36 @@ class TestDjangoAPIExtendedEndpointsAndTools:
         assert "browse_catalog" in catalog_names
         assert "get_product_reviews" in catalog_names
         assert "get_customer_reviews_summary" in analytics_names
+        assert "lookup_catalog_product" in analytics_names
         assert not analytics_names & catalog_names, "the two tool sets must not overlap"
 
-        # Test tool dispatcher for inventory
-        inv_res = await execute_tool("get_inventory_health", {"status_filter": "critical", "limit": 2})
-        assert inv_res.get("status") == "success"
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/internal/inventory/health/":
+                return httpx.Response(200, json={"status": "success", "items": []})
+            if request.url.path == "/api/v1/internal/analytics/query/":
+                return httpx.Response(200, json={"status": "success", "breakdown": []})
+            return httpx.Response(404, json={"detail": "unexpected"})
 
-        # Test tool dispatcher for sales
-        sales_res = await execute_tool("query_sales_analytics", {"dimension": "category"})
-        assert sales_res.get("status") == "success"
+        service = get_django_api_service()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            # Test tool dispatcher for inventory
+            inv_res = await execute_tool("get_inventory_health", {"status_filter": "critical", "limit": 2})
+            assert inv_res.get("status") == "success"
 
-        # Test tool dispatcher for unknown tool
-        unknown_res = await execute_tool("non_existent_tool", {})
-        assert unknown_res.get("status") == "error"
+            # Test tool dispatcher for sales
+            sales_res = await execute_tool("query_sales_analytics", {"dimension": "category"})
+            assert sales_res.get("status") == "success"
+
+            # Test tool dispatcher for unknown tool
+            unknown_res = await execute_tool("non_existent_tool", {})
+            assert unknown_res.get("status") == "error"
+        finally:
+            await service.close()
 
 
 # ==============================================================================
@@ -1501,9 +1746,29 @@ class TestSqlSandboxHardening:
     )
     @pytest.mark.asyncio
     async def test_allows_single_select_and_with_cte(self, safe_sql: str) -> None:
+        captured: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/api/v1/internal/query/raw-read/"
+            captured.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={"status": "success", "columns": ["value"], "data": [[1]], "rows_returned": 1},
+            )
+
         service = DjangoAPIService()
-        res = await service.execute_raw_sql_sandbox(sql_query=safe_sql)
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            res = await service.execute_raw_sql_sandbox(sql_query=safe_sql)
+        finally:
+            await service.close()
+
         assert res["status"] == "success"
+        assert captured == [{"sql_query": safe_sql, "max_rows": 50}]
 
 
 class TestPublicProductReviewsTool:

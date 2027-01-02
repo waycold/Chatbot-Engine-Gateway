@@ -69,13 +69,16 @@ def main(argv: list[str] | None = None) -> int:
     python_exe = sys.executable
 
     base_env = os.environ.copy()
+    shared_internal_secret = base_env.get("INTERNAL_API_SECRET") or DEFAULT_INTERNAL_SECRET
+    fake_env = base_env.copy()
+    fake_env["EVAL_INTERNAL_SECRET"] = shared_internal_secret
     gateway_env = base_env.copy()
     gateway_env.update({
         "ENVIRONMENT": "testing",
         "DEBUG": "false",
         "DJANGO_BACKEND_URL": fake_url,
         "PORTFOLIO_CONTEXT_URL": f"{fake_url}/portfolio/context.md",
-        "INTERNAL_API_SECRET": base_env.get("INTERNAL_API_SECRET") or DEFAULT_INTERNAL_SECRET,
+        "INTERNAL_API_SECRET": shared_internal_secret,
         "ENABLE_MOCK_FALLBACK": "false",
         "ENABLE_TOOL_CALLING": "true",
         "DEFAULT_MODEL": "gemini-3.5-flash-lite",
@@ -101,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--log-level", "warning",
             ],
             cwd=str(REPO_ROOT),
-            env=base_env,
+            env=fake_env,
         )
         _wait_for_health(f"{fake_url}/health", "fake_backends")
 

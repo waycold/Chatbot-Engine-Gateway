@@ -404,3 +404,337 @@ class TestStreamErrorHandling:
         error_payload = json.loads([f["data"] for f in frames if f["event"] == "error"][0])
         assert error_payload["status_code"] == 500
         assert error_payload["done"] is True
+
+
+# ==============================================================================
+# End-to-End Analytics SSE flow:
+# POST /api/v1/chat/stream -> AgentDispatcher -> AnalyticsAgent -> execute_tool -> DjangoAPIService
+# ==============================================================================
+
+class _FakeToolCall:
+    def __init__(self, name: str, args: dict[str, Any]) -> None:
+        self.name = name
+        self.args = args
+
+
+class _FakePart:
+    def __init__(self, function_call: Any = None, text: str | None = None) -> None:
+        self.function_call = function_call
+        self.text = text
+
+
+class _FakeContent:
+    def __init__(self, parts: list[_FakePart]) -> None:
+        self.parts = parts
+
+
+class _FakeCandidate:
+    def __init__(self, parts: list[_FakePart]) -> None:
+        self.content = _FakeContent(parts)
+
+
+class _FakeLLMResponse:
+    def __init__(self, parts: list[_FakePart]) -> None:
+        self.candidates = [_FakeCandidate(parts)]
+
+
+class _ScriptedAnalyticsLLM:
+    """Minimal LLM double driving real AnalyticsAgent tool calls inside SSE E2E tests."""
+
+    is_available = True
+
+    def __init__(self, steps: list[list[_FakePart]]) -> None:
+        self._steps = list(steps)
+        self.calls = 0
+        self.offered_tool_names: list[list[str]] = []
+        self.observed_contents: list[Any] = []
+
+    async def generate_raw(
+        self,
+        contents: Any,
+        system_instruction: Any = None,
+        model: Any = None,
+        tools: Any = None,
+        **kwargs: Any,
+    ) -> _FakeLLMResponse:
+        self.calls += 1
+        self.observed_contents.append(list(contents))
+        names: list[str] = []
+        if tools:
+            for group in tools:
+                for decl in group.get("function_declarations", []):
+                    names.append(decl["name"])
+        self.offered_tool_names.append(names)
+        idx = min(self.calls - 1, len(self._steps) - 1)
+        return _FakeLLMResponse(self._steps[idx])
+
+
+class TestAnalyticsStreamEndToEnd:
+    """Connects FastAPI SSE, AgentDispatcher auth, AnalyticsAgent, execute_tool, and DjangoAPIService."""
+
+    def test_analytics_stream_e2e_staff_profitability_and_sql_sandbox(
+        self,
+        sync_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import httpx
+        from app.agents.analytics import AnalyticsAgent
+        from app.services import django_api as django_api_module
+        from app.services.django_api import DjangoAPIService
+
+        from tests.conftest import TEST_DJANGO_BACKEND_URL, TEST_INTERNAL_SECRET
+
+        captured: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            raw_body = request.content.decode("utf-8") if request.content else ""
+            captured.append(
+                {
+                    "method": request.method,
+                    "path": request.url.path,
+                    "params": dict(request.url.params),
+                    "secret": request.headers.get("X-Internal-Secret"),
+                    "authorization": request.headers.get("Authorization"),
+                    "json": json.loads(raw_body) if raw_body else None,
+                }
+            )
+            if request.url.path == "/api/v1/internal/auth/validate-token/":
+                return httpx.Response(
+                    200,
+                    json={
+                        "valid": True,
+                        "user": {
+                            "id": 42,
+                            "username": "bi_staff",
+                            "is_staff": True,
+                            "is_superuser": False,
+                        },
+                    },
+                )
+            if request.url.path == "/api/v1/internal/analytics/margins/":
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "success",
+                        "group_by": "category",
+                        "overall_gross_margin_pct": 41.2,
+                        "items": [
+                            {"name": "Gaming", "gross_margin_pct": 28.5, "revenue_usd": 24300.0},
+                            {"name": "Audio", "gross_margin_pct": 46.8, "revenue_usd": 36950.0},
+                        ],
+                    },
+                )
+            if request.url.path == "/api/v1/internal/query/raw-read/":
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "success",
+                        "sandbox_mode": "read_only",
+                        "columns": ["category", "item_count"],
+                        "data": [["Gaming", 3], ["Audio", 3]],
+                        "rows_returned": 2,
+                    },
+                )
+            return httpx.Response(404, json={"detail": f"unexpected path {request.url.path}"})
+
+        transport = httpx.MockTransport(handler)
+
+        def _e2e_ensure_client(self_svc: DjangoAPIService) -> httpx.AsyncClient:
+            if self_svc._client is None or self_svc._client.is_closed:
+                self_svc._client = httpx.AsyncClient(
+                    base_url=self_svc.base_url,
+                    headers=self_svc._headers,
+                    timeout=self_svc.timeout,
+                    transport=transport,
+                )
+            return self_svc._client
+
+        monkeypatch.setattr(DjangoAPIService, "_ensure_client", _e2e_ensure_client)
+        django_service = DjangoAPIService(base_url=TEST_DJANGO_BACKEND_URL, internal_secret=TEST_INTERNAL_SECRET)
+        django_api_module._django_service = django_service
+
+        sql = "SELECT category, COUNT(*) AS item_count FROM catalog_item GROUP BY category"
+        llm = _ScriptedAnalyticsLLM(
+            steps=[
+                [_FakePart(function_call=_FakeToolCall("get_product_profitability", {"group_by": "category", "limit": 5}))],
+                [_FakePart(function_call=_FakeToolCall("execute_raw_sql_sandbox", {"sql_query": sql, "max_rows": 20}))],
+                [_FakePart(text="Gaming has the lowest gross margin at 28.5% across 3 items.")],
+            ]
+        )
+        agent = AnalyticsAgent(llm_service=llm, django_service=django_service)
+        install_dispatcher(monkeypatch, agent)
+
+        raw = stream_body(
+            sync_client,
+            {
+                "agent_id": "analytics",
+                "session_id": "sess_e2e_analytics_ok",
+                "message": "Which category has the lowest profit margin and how many items are in each?",
+                "user_token": "jwt-staff-e2e",
+                "stream": True,
+            },
+        )
+        frames = parse_sse(raw)
+
+        tool_events = [(f["event"], json.loads(f["data"])) for f in frames if f["event"] in ("tool_start", "tool_end")]
+        assert [(name, ev["tool"]) for name, ev in tool_events] == [
+            ("tool_start", "get_product_profitability"),
+            ("tool_end", "get_product_profitability"),
+            ("tool_start", "execute_raw_sql_sandbox"),
+            ("tool_end", "execute_raw_sql_sandbox"),
+        ]
+        assert tool_events[1][1]["ok"] is True
+        assert tool_events[3][1]["ok"] is True
+
+        assert "execute_raw_sql_sandbox" in llm.offered_tool_names[0]
+        token_text = "".join(
+            json.loads(f["data"])["token"]
+            for f in frames
+            if f["event"] is None and f["data"] != "[DONE]"
+        )
+        assert "28.5%" in token_text
+        assert frames[-1]["data"] == "[DONE]"
+
+        # Verify wire calls made by AgentDispatcher + execute_tool -> DjangoAPIService
+        paths = [c["path"] for c in captured]
+        assert paths == [
+            "/api/v1/internal/auth/validate-token/",
+            "/api/v1/internal/analytics/margins/",
+            "/api/v1/internal/query/raw-read/",
+        ]
+        assert all(c["secret"] == TEST_INTERNAL_SECRET for c in captured)
+        assert captured[1]["params"] == {"group_by": "category", "limit": "5"}
+        assert captured[1]["authorization"] == "Bearer jwt-staff-e2e"
+        assert captured[2]["json"] == {"sql_query": sql, "max_rows": 20}
+        assert captured[2]["authorization"] == "Bearer jwt-staff-e2e"
+
+    def test_analytics_stream_e2e_upstream_403_surfaces_tool_error_without_mock_fallback(
+        self,
+        sync_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import httpx
+        from app.agents.analytics import AnalyticsAgent
+        from app.services import django_api as django_api_module
+        from app.services.django_api import DjangoAPIService
+
+        from tests.conftest import TEST_DJANGO_BACKEND_URL, TEST_INTERNAL_SECRET
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/internal/auth/validate-token/":
+                return httpx.Response(
+                    200,
+                    json={
+                        "valid": True,
+                        "user": {"id": 42, "username": "bi_staff", "is_staff": True, "is_superuser": False},
+                    },
+                )
+            if request.url.path == "/api/v1/internal/analytics/margins/":
+                return httpx.Response(403, json={"detail": "Forbidden by upstream policy"})
+            return httpx.Response(404, json={"detail": "unexpected"})
+
+        transport = httpx.MockTransport(handler)
+
+        def _err_ensure_client(self_svc: DjangoAPIService) -> httpx.AsyncClient:
+            if self_svc._client is None or self_svc._client.is_closed:
+                self_svc._client = httpx.AsyncClient(
+                    base_url=self_svc.base_url,
+                    headers=self_svc._headers,
+                    timeout=self_svc.timeout,
+                    transport=transport,
+                )
+            return self_svc._client
+
+        monkeypatch.setattr(DjangoAPIService, "_ensure_client", _err_ensure_client)
+        django_service = DjangoAPIService(base_url=TEST_DJANGO_BACKEND_URL, internal_secret=TEST_INTERNAL_SECRET)
+        django_api_module._django_service = django_service
+
+        llm = _ScriptedAnalyticsLLM(
+            steps=[
+                [_FakePart(function_call=_FakeToolCall("get_product_profitability", {"group_by": "category"}))],
+                [_FakePart(text="I cannot access profitability data right now because the upstream service returned an error.")],
+            ]
+        )
+        agent = AnalyticsAgent(llm_service=llm, django_service=django_service)
+        install_dispatcher(monkeypatch, agent)
+
+        raw = stream_body(
+            sync_client,
+            {
+                "agent_id": "analytics",
+                "session_id": "sess_e2e_analytics_err",
+                "message": "Which category has the lowest profit margin?",
+                "user_token": "jwt-staff-e2e",
+                "stream": True,
+            },
+        )
+        frames = parse_sse(raw)
+        tool_end_events = [json.loads(f["data"]) for f in frames if f["event"] == "tool_end"]
+        assert len(tool_end_events) == 1
+        assert tool_end_events[0]["tool"] == "get_product_profitability"
+        assert tool_end_events[0]["ok"] is False
+
+        # The error payload (HTTP 403), not a fake fallback ranking, must reach the second LLM turn.
+        second_turn_transcript = json.dumps(llm.observed_contents[1], default=str)
+        assert "HTTP 403" in second_turn_transcript
+        assert "Django Margins Analytics Engine (Fallback)" not in second_turn_transcript
+
+    def test_analytics_stream_e2e_non_staff_rejected_before_stream(
+        self,
+        sync_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import httpx
+        from app.agents.analytics import AnalyticsAgent
+        from app.services import django_api as django_api_module
+        from app.services.django_api import DjangoAPIService
+
+        from tests.conftest import TEST_DJANGO_BACKEND_URL, TEST_INTERNAL_SECRET
+
+        called_paths: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            called_paths.append(request.url.path)
+            if request.url.path == "/api/v1/internal/auth/validate-token/":
+                return httpx.Response(
+                    200,
+                    json={
+                        "valid": True,
+                        "user": {"id": 99, "username": "regular_buyer", "is_staff": False, "is_superuser": False},
+                    },
+                )
+            return httpx.Response(500, json={"detail": "should never reach downstream analytics"})
+
+        transport = httpx.MockTransport(handler)
+
+        def _non_staff_ensure_client(self_svc: DjangoAPIService) -> httpx.AsyncClient:
+            if self_svc._client is None or self_svc._client.is_closed:
+                self_svc._client = httpx.AsyncClient(
+                    base_url=self_svc.base_url,
+                    headers=self_svc._headers,
+                    timeout=self_svc.timeout,
+                    transport=transport,
+                )
+            return self_svc._client
+
+        monkeypatch.setattr(DjangoAPIService, "_ensure_client", _non_staff_ensure_client)
+        django_service = DjangoAPIService(base_url=TEST_DJANGO_BACKEND_URL, internal_secret=TEST_INTERNAL_SECRET)
+        django_api_module._django_service = django_service
+
+        llm = _ScriptedAnalyticsLLM(steps=[[_FakePart(text="should never run")]])
+        agent = AnalyticsAgent(llm_service=llm, django_service=django_service)
+        install_dispatcher(monkeypatch, agent)
+
+        response = sync_client.post(
+            STREAM_URL,
+            json={
+                "agent_id": "analytics",
+                "session_id": "sess_e2e_analytics_403",
+                "message": "Show margins by category",
+                "user_token": "jwt-customer-e2e",
+                "stream": True,
+            },
+        )
+        assert response.status_code == 403
+        assert llm.calls == 0
+        assert called_paths == ["/api/v1/internal/auth/validate-token/"]

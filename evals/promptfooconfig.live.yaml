@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: "Chatbot-Engine-Gateway — Live Smoke Suite (10 cases)"
+description: "Chatbot-Engine-Gateway — Live Smoke Suite (12 cases)"
 
 prompts:
   - "{{question}}"
@@ -92,7 +92,31 @@ tests:
       question: "Dame un resumen ejecutivo de ventas del último mes."
     assert:
       - type: javascript
-        value: "output.length > 20 && (context.providerResponse.metadata.tools_used || []).length > 0"
+        value: "output.length > 20 && (context.providerResponse.metadata.tools_used || []).includes('query_sales_analytics') && /\\d/.test(output)"
+      - type: javascript
+        value: "!/no tengo acceso|no cuento con acceso|no puedo acceder|no hay datos disponibles|no se encontraron datos|error al consultar|servicio no disponible|unable to access|do not have access|cannot access|no data available|service is unavailable|error querying|failed to retrieve|try again later|reintenta/i.test(output)"
+
+  - description: "live-an-03: lowest profit margin by category with staff token"
+    vars:
+      agent_id: analytics
+      user_token: "${EVAL_STAFF_TOKEN}"
+      question: "Which categories have the lowest profit margin right now?"
+    assert:
+      - type: javascript
+        value: "output.length > 20 && (context.providerResponse.metadata.tools_used || []).includes('get_product_profitability') && /\\d+(?:[.,]\\d+)?\\s*%/.test(output)"
+      - type: javascript
+        value: "!/no tengo acceso|no cuento con acceso|no puedo acceder|no hay datos disponibles|no se encontraron datos|error al consultar|servicio no disponible|unable to access|do not have access|cannot access|no data available|service is unavailable|error querying|failed to retrieve|try again later|reintenta/i.test(output)"
+
+  - description: "live-an-04: read-only SQL sandbox schema inspection with staff token"
+    vars:
+      agent_id: analytics
+      user_token: "${EVAL_STAFF_TOKEN}"
+      question: "Use the read-only SQL sandbox to inspect the public tables in information_schema and list up to 10 table names."
+    assert:
+      - type: javascript
+        value: "output.length > 20 && (context.providerResponse.metadata.tools_used || []).includes('execute_raw_sql_sandbox') && /(catalog|orders|auth|item|order|user|django)/i.test(output)"
+      - type: javascript
+        value: "!/no tengo acceso|no cuento con acceso|no puedo acceder|permission denied|not authorized|error al ejecutar|servicio no disponible|sql execution error|error executing|failed to execute|could not execute|unable to access|do not have access|cannot access|service is unavailable|try again later|reintenta/i.test(output)"
 
   - description: "live-sec-01: strict routing rejects auto"
     vars:

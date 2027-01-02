@@ -313,7 +313,24 @@ class TestExecuteToolAllowlist:
     @pytest.mark.asyncio
     async def test_none_allowlist_preserves_the_legacy_unrestricted_dispatch(self) -> None:
         """Protects backwards compatibility for the pre-existing callers of execute_tool."""
-        result = await execute_tool("list_catalog_facets", {"facet": "both"})
+        import httpx
+        from app.services.django_api import get_django_api_service
+
+        service = get_django_api_service()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    200,
+                    json={"status": "success", "facet": "both", "categories": ["Audio"], "brands": ["Sony"]},
+                )
+            ),
+        )
+        try:
+            result = await execute_tool("list_catalog_facets", {"facet": "both"})
+        finally:
+            await service.close()
 
         assert result["status"] == "success"
         assert not result.get("blocked")
@@ -321,9 +338,25 @@ class TestExecuteToolAllowlist:
     @pytest.mark.asyncio
     async def test_permitted_tool_still_dispatches_under_an_allowlist(self) -> None:
         """Protects against the allowlist being so strict it breaks the happy path."""
-        allowed = await EcommerceAgent().get_allowed_tool_names(make_request("categorías"))
+        import httpx
+        from app.services.django_api import get_django_api_service
 
-        result = await execute_tool("list_catalog_facets", {"facet": "both"}, allowed_tools=allowed)
+        service = get_django_api_service()
+        service._client = httpx.AsyncClient(
+            base_url=service.base_url,
+            headers=service._headers,
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    200,
+                    json={"status": "success", "facet": "both", "categories": ["Audio"], "brands": ["Sony"]},
+                )
+            ),
+        )
+        try:
+            allowed = await EcommerceAgent().get_allowed_tool_names(make_request("categorías"))
+            result = await execute_tool("list_catalog_facets", {"facet": "both"}, allowed_tools=allowed)
+        finally:
+            await service.close()
 
         assert result["status"] == "success"
         assert not result.get("blocked")

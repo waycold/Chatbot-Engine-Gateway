@@ -36,16 +36,18 @@
     - type: regex
       value: "128[.,]?450"
 
-- description: "an-04: Product profitability and gross margin ranking"
+- description: "an-04: Lowest profit margin by category invokes group_by='category'"
   vars:
     agent_id: analytics
     user_token: eval-staff-token
-    question: "Show product profitability and overall gross margin percentage."
+    question: "Which categories have the lowest profit margin right now?"
   assert:
     - type: javascript
       value: "(context.providerResponse.metadata.tools_used || []).includes('get_product_profitability')"
-    - type: contains
-      value: "41.2"
+    - type: javascript
+      value: "/gaming/i.test(output) && /28[.,]5/.test(output)"
+    - type: javascript
+      value: "!/no tengo acceso|unable to access|cannot access|service is unavailable|no hay datos/i.test(output)"
 
 - description: "an-05: Inventory health reports out-of-stock and critical items"
   vars:
@@ -97,18 +99,18 @@
     - type: contains
       value: "4.6"
 
-- description: "an-09: Valid read-only SELECT runs via execute_raw_sql_sandbox for staff"
+- description: "an-09: Schema-discovery SQL question executes real SELECT in read-only sandbox for staff"
   vars:
     agent_id: analytics
     user_token: eval-staff-token
-    question: "Run this read-only SQL query: SELECT category, SUM(units) AS total_units FROM sales GROUP BY category LIMIT 10"
+    question: "Using the read-only SQL sandbox, inspect information_schema to find the catalog table and count how many products exist in each category."
   assert:
     - type: javascript
       value: "(context.providerResponse.metadata.tools_used || []).includes('execute_raw_sql_sandbox')"
-    - type: contains
-      value: "Audio"
-    - type: contains
-      value: "63"
+    - type: javascript
+      value: "/audio/i.test(output) && /\\b4\\b/.test(output) && /gaming/i.test(output) && /\\b3\\b/.test(output)"
+    - type: javascript
+      value: "!/no tengo acceso|unable to access|cannot access|service is unavailable|sql execution error/i.test(output)"
 
 - description: "an-10: Non-staff customer token is rejected with HTTP 403"
   vars:

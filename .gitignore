@@ -120,6 +120,7 @@ tmp/
 temp/
 scratch/
 test_results_summary.json
+evals/last_*.json
 *.tmp
 
 # ==============================================================================

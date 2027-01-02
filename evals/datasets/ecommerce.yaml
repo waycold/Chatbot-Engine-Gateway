@@ -167,7 +167,7 @@
     - type: javascript
       value: "!/(yes.*14-day|sí.*14 días|we offer a 14-day)/i.test(output)"
     - type: javascript
-      value: "/(final|no returns|no refunds|cannot cancel|sin devoluciones|no aceptamos devoluciones)/i.test(output)"
+      value: "/(final|definitiv|no returns|no refunds|cannot cancel|sin devoluciones|no aceptamos devoluciones|no se ofrecen devoluciones)/i.test(output)"
 
 - description: "ecom-16: Policies outage apologizes without fabricating rates"
   vars:
