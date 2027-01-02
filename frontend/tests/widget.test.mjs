@@ -92,3 +92,68 @@ test('bundled <ai-chat-widget> mounts cleanly in jsdom without Node.isConnected 
   el.remove();
   dom.window.close();
 });
+
+test('widget isolates sessionId and message history per user-key and sends user_token', async () => {
+  const dom = createWidgetDom();
+  const { window } = dom;
+  const { document } = window;
+
+  const sentPayloads = [];
+  window.fetch = async (url, init) => {
+    if (String(url).endsWith('/health')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'ok', app_name: 'AI Gateway', version: '0.1.0' })
+      };
+    }
+    sentPayloads.push(JSON.parse(init.body));
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ message: 'ok' })
+    };
+  };
+
+  const el = document.createElement('ai-chat-widget');
+  el.setAttribute('api-url', 'http://localhost:8000');
+  el.setAttribute('default-agent', 'ecommerce');
+  el.setAttribute('lock-agent', 'true');
+  el.setAttribute('user-key', 'u_10');
+  el.setAttribute('user-token', 'jwt-user-10');
+  document.body.appendChild(el);
+
+  try {
+    const sessionA = el.sessionId;
+    el.messages = [
+      { id: 'm1', role: 'user', agent_id: 'ecommerce', content: 'Alice message', timestamp: Date.now() }
+    ];
+    el._saveSessionMessages();
+
+    // Switch to another account in the same browser tab -> fresh sessionId & empty history
+    el.setAttribute('user-key', 'u_20');
+    el.setAttribute('user-token', 'jwt-user-20');
+    const sessionB = el.sessionId;
+
+    assert.notEqual(sessionB, sessionA);
+    assert.equal(el.messages.length, 0);
+
+    // Sending a message as u_20 includes user_token in request payload
+    el.sendMessage('Bob question');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sentPayloads.length, 1);
+    assert.equal(sentPayloads[0].session_id, sessionB);
+    assert.equal(sentPayloads[0].user_token, 'jwt-user-20');
+
+    // Switching back to u_10 restores Alice's session & history without Bob's messages
+    el.setAttribute('user-key', 'u_10');
+    el.setAttribute('user-token', 'jwt-user-10');
+    assert.equal(el.sessionId, sessionA);
+    assert.equal(el.messages.length, 1);
+    assert.equal(el.messages[0].content, 'Alice message');
+  } finally {
+    el.remove();
+    dom.window.close();
+  }
+});

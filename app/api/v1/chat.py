@@ -4,7 +4,7 @@ import json
 import logging
 import time
 from typing import Any, AsyncGenerator, Optional
-from fastapi import APIRouter, Cookie, HTTPException, Path, Request, Response, status
+from fastapi import APIRouter, Cookie, Header, HTTPException, Path, Request, Response, status
 from fastapi.responses import StreamingResponse
 from slowapi.util import get_remote_address
 from app.agents.dispatcher import get_agent_dispatcher
@@ -20,8 +20,9 @@ from app.schemas.payload import (
     SessionHistoryResponse,
     StreamTokenChunk,
 )
+from app.services.django_api import get_django_api_service
 from app.services.llm_client import LLMRateLimitError, LLMServiceError, LLMTimeoutError
-from app.services.memory import get_memory_service
+from app.services.memory import get_memory_service, scope_session_id, set_session_user_id
 
 logger = logging.getLogger("ai_gateway.api.chat")
 
@@ -81,6 +82,40 @@ async def _require_session_owner(memory_service: Any, session_id: str, chat_sess
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
 
 
+def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    """Extracts a raw Bearer token from an Authorization header, if present."""
+    if not authorization:
+        return None
+    parts = authorization.strip().split(None, 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+        return parts[1].strip()
+    return None
+
+
+async def _resolve_authenticated_user_id(
+    agent_id: Optional[str],
+    user_token: Optional[str],
+) -> Optional[int]:
+    """Resolves the verified Django `user_id` for per-account session isolation.
+
+    Portfolio requests never touch Django (strict domain independence). For
+    e-commerce, analytics, and history routes, a valid token resolves to its
+    integer `user_id` (hitting the in-process SHA-256 validation cache); invalid
+    tokens or outages fail closed to `None` (anonymous scope).
+    """
+    if not user_token or (agent_id and agent_id.lower().strip() == "portfolio"):
+        return None
+    try:
+        validation = await get_django_api_service().validate_user_token(user_token)
+        if isinstance(validation, dict) and validation.get("valid") is True:
+            raw_uid = validation.get("user_id")
+            if raw_uid is not None and not isinstance(raw_uid, bool):
+                return int(raw_uid)
+    except Exception as exc:
+        logger.warning("Failed to resolve authenticated user_id for session scoping: %s", exc)
+    return None
+
+
 @router.post(
     "",
     response_model=ChatResponse,
@@ -99,8 +134,12 @@ async def chat_completion(request: Request, response: Response, chat_request: Ch
     not a `Response` object) are FastAPI-injected special parameters, not part of
     the JSON body -- the body is `chat_request`.
     """
+    user_id = await _resolve_authenticated_user_id(chat_request.agent_id, chat_request.user_token)
+    set_session_user_id(user_id)
+    scoped_session_id = scope_session_id(chat_request.session_id, user_id)
+
     memory_service = get_memory_service()
-    owner_token = await memory_service.ensure_session_owner(chat_request.session_id)
+    owner_token = await memory_service.ensure_session_owner(scoped_session_id)
     if owner_token:
         _set_owner_cookie(response, owner_token)
 
@@ -169,8 +208,12 @@ async def chat_stream(request: Request, chat_request: ChatRequest) -> StreamingR
     this endpoint builds and returns its own `StreamingResponse` object directly, so
     `_set_owner_cookie` is called on that object below instead.
     """
+    user_id = await _resolve_authenticated_user_id(chat_request.agent_id, chat_request.user_token)
+    set_session_user_id(user_id)
+    scoped_session_id = scope_session_id(chat_request.session_id, user_id)
+
     memory_service = get_memory_service()
-    owner_token = await memory_service.ensure_session_owner(chat_request.session_id)
+    owner_token = await memory_service.ensure_session_owner(scoped_session_id)
 
     dispatcher = get_agent_dispatcher()
 
@@ -314,19 +357,22 @@ async def list_registered_agents() -> AgentListResponse:
 async def get_session_history(
     session_id: str = Path(..., description="Target session identifier"),
     chat_session_owner: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> SessionHistoryResponse:
     """Retrieves conversation history for a given session.
 
     IDOR fix: requires the `chat_session_owner` cookie minted for this exact
-    `session_id` on its first use in POST /chat or /chat/stream (see
-    `RedisMemoryService.ensure_session_owner`). A missing cookie, a cookie that
-    does not match this session_id's record, AND a session_id that was never used
-    at all are all deliberately indistinguishable to the caller -- see the 404
-    choice explained on `_require_session_owner` below.
+    `session_id` (and verified `user_id` when authenticated via `Authorization:
+    Bearer <token>`) on its first use in POST /chat or /chat/stream. A missing
+    cookie, a cookie that does not match this account/session record, AND a
+    session_id that was never used at all are all deliberately indistinguishable
+    to the caller (404).
     """
+    user_id = await _resolve_authenticated_user_id(None, _extract_bearer_token(authorization))
+    scoped_session_id = scope_session_id(session_id, user_id)
     memory_service = get_memory_service()
-    await _require_session_owner(memory_service, session_id, chat_session_owner)
-    raw_history = await memory_service.get_history(session_id=session_id, limit=20)
+    await _require_session_owner(memory_service, scoped_session_id, chat_session_owner)
+    raw_history = await memory_service.get_history(session_id=scoped_session_id, limit=20)
     messages = [
         MessageHistoryItem(
             role=item.get("role", "user"),
@@ -352,16 +398,18 @@ async def get_session_history(
 async def clear_session_history(
     session_id: str = Path(..., description="Target session identifier to clear"),
     chat_session_owner: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> ClearHistoryResponse:
     """Deletes conversation memory for a given session.
 
-    IDOR fix: see `get_session_history` above -- same ownership requirement, same
-    404-for-everything-unauthorized reasoning, so an attacker cannot use this
-    endpoint's response to fish for which session_ids are real either.
+    IDOR fix: see `get_session_history` above -- same ownership and per-account
+    scope requirement, same 404-for-everything-unauthorized reasoning.
     """
+    user_id = await _resolve_authenticated_user_id(None, _extract_bearer_token(authorization))
+    scoped_session_id = scope_session_id(session_id, user_id)
     memory_service = get_memory_service()
-    await _require_session_owner(memory_service, session_id, chat_session_owner)
-    await memory_service.clear_history(session_id)
+    await _require_session_owner(memory_service, scoped_session_id, chat_session_owner)
+    await memory_service.clear_history(scoped_session_id)
     return ClearHistoryResponse(
         status="ok",
         session_id=session_id,

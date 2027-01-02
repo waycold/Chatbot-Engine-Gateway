@@ -6051,6 +6051,8 @@ ${text2}</tr>
       this.isLocked = this.hasAttribute("lock-agent") && this.getAttribute("lock-agent") !== "false";
       this.customTitle = this.getAttribute("title") || "";
       this.customSubtitle = this.getAttribute("subtitle") || "";
+      this.userKey = this._normalizeUserKey(this.getAttribute("user-key"));
+      this.userToken = (this.getAttribute("user-token") || "").trim();
       this.isOpen = false;
       this.isStreaming = false;
       this._isGatewayConnected = false;
@@ -6062,7 +6064,7 @@ ${text2}</tr>
       this._pendingRender = null;
     }
     static get observedAttributes() {
-      return ["api-url", "default-agent", "theme", "lock-agent", "title", "subtitle"];
+      return ["api-url", "default-agent", "theme", "lock-agent", "title", "subtitle", "user-key", "user-token"];
     }
     attributeChangedCallback(name, oldValue, newValue) {
       if (oldValue === newValue) return;
@@ -6071,7 +6073,11 @@ ${text2}</tr>
         return;
       }
       if (name === "default-agent" && newValue) {
-        this.activeAgent = normalizeAgentId(newValue);
+        const nextAgent = normalizeAgentId(newValue);
+        if (nextAgent !== this.activeAgent) {
+          this.activeAgent = nextAgent;
+          this._switchSessionScope();
+        }
         if (this.shadowRoot?.querySelector("#header-agent-name")) {
           this._updateAgentDisplay();
         }
@@ -6094,6 +6100,18 @@ ${text2}</tr>
         if (this.shadowRoot?.querySelector("#header-agent-role")) {
           this._updateAgentDisplay();
         }
+        return;
+      }
+      if (name === "user-key") {
+        const nextKey = this._normalizeUserKey(newValue);
+        if (nextKey !== this.userKey) {
+          this.userKey = nextKey;
+          this._switchSessionScope();
+        }
+        return;
+      }
+      if (name === "user-token") {
+        this.userToken = (newValue || "").trim();
       }
     }
     connectedCallback() {
@@ -6140,32 +6158,67 @@ ${text2}</tr>
         selectorBtn?.setAttribute("aria-expanded", "false");
       }
     }
-    // --- Session Management (sessionStorage) ---
+    // --- Session Management (sessionStorage, scoped by agent + user-key) ---
+    _normalizeUserKey(raw) {
+      const cleaned = String(raw || "").trim();
+      return cleaned || "anon";
+    }
+    _getSessionScope() {
+      return `${this.activeAgent}:${this.userKey}`;
+    }
+    _getSessionIdStorageKey() {
+      return `ai_gateway_session_id:${this._getSessionScope()}`;
+    }
+    _getHistoryStorageKey() {
+      return `ai_chat_history_${this._getSessionScope()}_${this.sessionId}`;
+    }
     _getOrCreateSessionId() {
-      const STORAGE_KEY = "ai_gateway_session_id";
-      let id = sessionStorage.getItem(STORAGE_KEY);
+      const storageKey = this._getSessionIdStorageKey();
+      let id = sessionStorage.getItem(storageKey);
       if (!id) {
         id = "sess_" + Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
-        sessionStorage.setItem(STORAGE_KEY, id);
+        sessionStorage.setItem(storageKey, id);
       }
       return id;
     }
+    _switchSessionScope() {
+      this._cancelPendingRender();
+      if (this.abortController) {
+        this.abortController.abort();
+        this.abortController = null;
+      }
+      this.sessionId = this._getOrCreateSessionId();
+      this.messages = [];
+      if (this.shadowRoot?.querySelector("#window-body")) {
+        this._loadSessionMessages();
+      } else {
+        try {
+          const saved = sessionStorage.getItem(this._getHistoryStorageKey());
+          if (saved) this.messages = JSON.parse(saved);
+        } catch {
+          this.messages = [];
+        }
+      }
+      const sessBtn = this.shadowRoot?.querySelector("#footer-sess-btn");
+      if (sessBtn) {
+        sessBtn.textContent = this.sessionId.substring(0, 14) + "...";
+        sessBtn.title = this.sessionId;
+      }
+    }
     _loadSessionMessages() {
       try {
-        const key = `ai_chat_history_${this.sessionId}`;
-        const saved = sessionStorage.getItem(key);
-        if (saved) {
-          this.messages = JSON.parse(saved);
-          this._renderMessagesFeed();
-        }
+        const saved = sessionStorage.getItem(this._getHistoryStorageKey());
+        this.messages = saved ? JSON.parse(saved) : [];
+        this._renderMessagesFeed();
       } catch (e) {
+        this.messages = [];
         console.warn("Could not load session history:", e);
+        this._renderMessagesFeed();
       }
     }
     _saveSessionMessages() {
       try {
-        const key = `ai_chat_history_${this.sessionId}`;
-        sessionStorage.setItem(key, JSON.stringify(this.messages));
+        sessionStorage.setItem(this._getHistoryStorageKey(), JSON.stringify(this.messages));
       } catch (e) {
         console.warn("Could not save session history:", e);
       }
@@ -6696,6 +6749,9 @@ ${text2}</tr>
         message: text2,
         stream: true
       };
+      if (this.userToken) {
+        payload.user_token = this.userToken;
+      }
       try {
         const response = await fetch(`${this.apiUrl}/api/v1/chat/stream`, {
           method: "POST",
@@ -6794,8 +6850,19 @@ ${text2}</tr>
       const normalized = normalizeAgentId(agentId);
       if (!AGENTS[normalized]) return;
       if (this.isLocked && normalized !== this.activeAgent) return;
-      this.activeAgent = normalized;
+      if (normalized !== this.activeAgent) {
+        this.activeAgent = normalized;
+        this._switchSessionScope();
+      }
       this._updateAgentDisplay();
+    }
+    setUserContext({ userKey, userToken } = {}) {
+      if (userToken !== void 0) {
+        this.setAttribute("user-token", userToken || "");
+      }
+      if (userKey !== void 0) {
+        this.setAttribute("user-key", this._normalizeUserKey(userKey));
+      }
     }
     setTheme(theme) {
       if (theme === "light" || theme === "dark" || theme === "auto") {
@@ -6805,7 +6872,7 @@ ${text2}</tr>
     clearSession() {
       this._cancelPendingRender();
       this.sessionId = "sess_" + Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
-      sessionStorage.setItem("ai_gateway_session_id", this.sessionId);
+      sessionStorage.setItem(this._getSessionIdStorageKey(), this.sessionId);
       this.messages = [];
       this._saveSessionMessages();
       this._renderMessagesFeed();
@@ -6842,6 +6909,8 @@ ${text2}</tr>
         if (options2.lockAgent) widgetEl.setAttribute("lock-agent", "true");
         if (options2.title) widgetEl.setAttribute("title", options2.title);
         if (options2.subtitle) widgetEl.setAttribute("subtitle", options2.subtitle);
+        if (options2.userKey) widgetEl.setAttribute("user-key", options2.userKey);
+        if (options2.userToken) widgetEl.setAttribute("user-token", options2.userToken);
         document.body.appendChild(widgetEl);
       }
       this._instance = widgetEl;
@@ -6859,6 +6928,9 @@ ${text2}</tr>
     setTheme(theme) {
       this._instance?.setTheme(theme);
     },
+    setUserContext(ctx) {
+      this._instance?.setUserContext(ctx);
+    },
     sendMessage(text2, agentId) {
       this._instance?.sendMessage(text2, agentId);
     },
@@ -6875,7 +6947,9 @@ ${text2}</tr>
       theme: BOOTSTRAP_SCRIPT?.dataset?.theme || "dark",
       lockAgent: BOOTSTRAP_SCRIPT?.dataset?.lockAgent === "true",
       title: BOOTSTRAP_SCRIPT?.dataset?.title || "",
-      subtitle: BOOTSTRAP_SCRIPT?.dataset?.subtitle || ""
+      subtitle: BOOTSTRAP_SCRIPT?.dataset?.subtitle || "",
+      userKey: BOOTSTRAP_SCRIPT?.dataset?.userKey || "",
+      userToken: BOOTSTRAP_SCRIPT?.dataset?.userToken || ""
     });
   }
   if (typeof document !== "undefined") {

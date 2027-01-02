@@ -22,15 +22,95 @@ from app.core.config import settings
 from app.schemas.payload import AgentInfo, ChatRequest, ChatResponse
 from app.services.django_api import DjangoAPIService
 from app.services.llm_client import LLMClientService, get_llm_service
-from app.services.memory import RedisMemoryService, get_memory_service
+from app.services.memory import (
+    RedisMemoryService,
+    get_memory_service,
+    get_session_user_id,
+    scope_session_id,
+)
 
 logger = logging.getLogger("ai_gateway.agent.base")
 
 # Tools whose return payloads may include untrusted user-generated text (e.g. customer
-# reviews). Once any of these runs inside a tool loop turn, privileged tools such as
-# `execute_raw_sql_sandbox` are revoked for the remainder of that turn to break the
-# Indirect Prompt Injection -> SQL pivot ("lethal trifecta").
+# reviews). Once any of these returns untrusted user-authored text inside a tool loop
+# turn, privileged tools such as `execute_raw_sql_sandbox` are revoked for the remainder
+# of that turn to break the Indirect Prompt Injection -> SQL pivot ("lethal trifecta").
 UNTRUSTED_CONTENT_TOOLS: frozenset[str] = frozenset({"get_customer_reviews_summary"})
+
+# Strict allowlist of safe, non-user-authored keys permitted in a numeric-only
+# `get_customer_reviews_summary` payload (`raw_text_included: False`). Any key outside
+# this allowlist — or any non-numeric value inside nested summary maps — fails closed
+# and revokes `execute_raw_sql_sandbox` for the remainder of the turn.
+_SAFE_REVIEW_METADATA_STR_KEYS: frozenset[str] = frozenset({
+    "status",
+    "product_id",
+    "sentiment",
+    "source",
+    "error",
+})
+_SAFE_REVIEW_SCALAR_NUM_KEYS: frozenset[str] = frozenset({
+    "total_reviews",
+    "average_rating",
+})
+_SAFE_REVIEW_NUMERIC_MAP_KEYS: frozenset[str] = frozenset({
+    "rating_distribution",
+    "sentiment_summary",
+})
+_SAFE_REVIEW_ALLOWED_KEYS: frozenset[str] = (
+    _SAFE_REVIEW_METADATA_STR_KEYS
+    | _SAFE_REVIEW_SCALAR_NUM_KEYS
+    | _SAFE_REVIEW_NUMERIC_MAP_KEYS
+    | frozenset({"raw_text_included"})
+)
+
+
+def _is_safe_numeric_value(value: Any) -> bool:
+    """True only for scalar numbers, booleans, or None (never strings/lists/dicts)."""
+    return value is None or isinstance(value, (int, float, bool))
+
+
+def _result_contains_untrusted_text(tool_name: str, result: dict[str, Any]) -> bool:
+    """Determines (fail-closed, allowlist-based) whether a tool result may contain untrusted user text.
+
+    For `UNTRUSTED_CONTENT_TOOLS`, returns False ONLY when:
+      1. `result.get("raw_text_included") is False`,
+      2. every top-level key is in `_SAFE_REVIEW_ALLOWED_KEYS`,
+      3. scalar numeric keys hold only numeric/None values,
+      4. nested map keys (`rating_distribution`, `sentiment_summary`) are dicts whose
+         values are strictly numeric/bool/None, and
+      5. metadata keys hold only short scalar primitives (str/int/None).
+
+    Any unknown key, list, or nested free-text fails closed (returns True), revoking
+    `execute_raw_sql_sandbox` for the remainder of the turn.
+    """
+    if tool_name not in UNTRUSTED_CONTENT_TOOLS:
+        return False
+    if result.get("raw_text_included") is not False:
+        return True
+    if not set(result.keys()).issubset(_SAFE_REVIEW_ALLOWED_KEYS):
+        return True
+
+    for key in _SAFE_REVIEW_SCALAR_NUM_KEYS:
+        if key in result and not _is_safe_numeric_value(result[key]):
+            return True
+
+    for key in _SAFE_REVIEW_NUMERIC_MAP_KEYS:
+        if key in result:
+            val = result[key]
+            if val is None:
+                continue
+            if not isinstance(val, dict) or not all(
+                isinstance(k, str) and _is_safe_numeric_value(v) for k, v in val.items()
+            ):
+                return True
+
+    for key in _SAFE_REVIEW_METADATA_STR_KEYS:
+        if key in result:
+            val = result[key]
+            if val is not None and not isinstance(val, (str, int)):
+                return True
+
+    return False
 
 # Matches external Markdown images (`![alt](https://...)` or protocol-relative `//...`)
 # that could silently exfiltrate context via browser GET requests when rendered.
@@ -56,7 +136,7 @@ _FENCE_MARKER_PATTERN = re.compile(
 # internal directive header (`INTERNAL SYSTEM DIRECTIVE (...):`).
 _INTERNAL_NOTICE_BLOCK_PATTERN = re.compile(
     r"(?:"
-    r"\[\s*(?:Aviso de disponibilidad de herramientas|Tool availability notice|Catalog Retrieval Health)\s*\]\s*:?"
+    r"\[\s*(?:Aviso de disponibilidad de herramientas|Tool availability notice|Catalog Retrieval Health|Tool Iteration Limit Reached)\s*\]\s*:?"
     r"|INTERNAL\s+SYSTEM\s+DIRECTIVE\s*(?:\([^)\n]{0,160}\))?\s*:?"
     r")"
     r"(?:[^\n]*?\*{2,}\s*|[^\n]*(?:\n|$))?",
@@ -75,6 +155,21 @@ STREAM_CHUNK_WORDS = 8
 # Appended to a grounding block that had to be cut to fit `PROMPT_CONTEXT_MAX_CHARS`.
 # Visible truncation marker: a silent truncation looks exactly like missing data.
 CONTEXT_TRUNCATION_MARKER = "\n\n[...context truncated due to size limit...]"
+
+# Appended as a closing user instruction when `run_tool_loop` hits `MAX_TOOL_ITERATIONS`.
+# Forces plain-language output (no further tool calls) while strictly forbidding
+# extrapolation or fabrication from partial, unsorted, or failed tool responses.
+_FINAL_TURN_TOOL_LIMIT_DIRECTIVE = (
+    "[Tool Iteration Limit Reached]: Do NOT request any further tool calls. "
+    "Write your final response to the user in plain language using ONLY the verified "
+    "tool results already retrieved in this turn. "
+    "CRITICAL ANTI-FABRICATION RULE: Having retrieved some tool data does NOT mean "
+    "those results answer the user's exact question. If the collected data is incomplete, "
+    "lacks the requested sorting, filter, or metric, or key queries failed, DO NOT guess, "
+    "extrapolate, or present partial data as a complete answer. Instead, clearly apologize "
+    "and explain what could not be verified (and, if helpful, briefly state only the exact "
+    "verified subset you obtained while explicitly noting its limitation)."
+)
 
 # Appended to the system instruction only for the ungrounded fallback turn -- the plain
 # `generate_content` / `generate_content_stream` call made when `run_tool_loop` returns an
@@ -239,7 +334,8 @@ class BaseAgent(ABC):
 
         Returns a list of message dicts formatted for the LLM.
         """
-        history = await self.memory_service.get_history(request.session_id, limit=8)
+        scoped_session_id = scope_session_id(request.session_id, get_session_user_id())
+        history = await self.memory_service.get_history(scoped_session_id, limit=8)
         contents: list[dict[str, Any]] = []
 
         for item in history:
@@ -458,7 +554,7 @@ class BaseAgent(ABC):
                     })
 
                     structured_results.append((tool_name, result))
-                    if tool_name in UNTRUSTED_CONTENT_TOOLS and (
+                    if _result_contains_untrusted_text(tool_name, result) and (
                         SQL_SANDBOX_TOOL_NAME in allowed_tools
                         or any(d.get("name") == SQL_SANDBOX_TOOL_NAME for d in working_declarations)
                     ):
@@ -538,11 +634,18 @@ class BaseAgent(ABC):
                         )}],
                     })
 
-            # Iteration cap reached: force a final, text-only turn so the user gets prose.
+            # Iteration cap reached: force a final, text-only turn so the user gets prose
+            # without fabricating answers from partial or mismatched tool results.
+            # Note: deliberately omit `tools` AND `tool_config` here because Gemini
+            # Developer API rejects `tool_config` with HTTP 400 when `tools` is absent.
             logger.info(
                 "Agent '%s' hit the tool iteration cap (%d); forcing a final text turn.",
                 self.agent_id, max_iterations,
             )
+            working_contents.append({
+                "role": "user",
+                "parts": [{"text": _FINAL_TURN_TOOL_LIMIT_DIRECTIVE}],
+            })
             final_response = await self.llm_service.generate_raw(
                 contents=working_contents,
                 system_instruction=system_instruction,
@@ -553,7 +656,17 @@ class BaseAgent(ABC):
                     "Agent '%s' final text turn after iteration %d received None from generate_raw().",
                     self.agent_id, max_iterations,
                 )
-            return LLMClientService.extract_text(final_response), tool_trace
+            final_text = LLMClientService.extract_text(final_response)
+            if not final_text and final_response is not None:
+                stray_calls = LLMClientService.extract_function_calls(final_response)
+                logger.warning(
+                    "Agent '%s' final text turn after iteration %d produced empty text "
+                    "(stray function_calls=%s); falling back to guarded apology.",
+                    self.agent_id,
+                    max_iterations,
+                    [c["name"] for c in stray_calls],
+                )
+            return final_text, tool_trace
 
         except Exception as exc:
             logger.error(
@@ -701,11 +814,12 @@ class BaseAgent(ABC):
         agent — see `build_conversation_contents`.
         """
         try:
+            scoped_session_id = scope_session_id(session_id, get_session_user_id())
             await self.memory_service.add_message(
-                session_id=session_id, role="user", content=user_message, agent_id=self.agent_id,
+                session_id=scoped_session_id, role="user", content=user_message, agent_id=self.agent_id,
             )
             await self.memory_service.add_message(
-                session_id=session_id, role="model", content=model_response, agent_id=self.agent_id,
+                session_id=scoped_session_id, role="model", content=model_response, agent_id=self.agent_id,
             )
         except Exception as exc:
             logger.warning("Failed to save conversation turn for session %s: %s", session_id, exc)

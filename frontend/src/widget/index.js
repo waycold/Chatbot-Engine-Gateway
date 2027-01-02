@@ -27,6 +27,8 @@ window.AiChatWidget = {
       if (options.lockAgent) widgetEl.setAttribute('lock-agent', 'true');
       if (options.title) widgetEl.setAttribute('title', options.title);
       if (options.subtitle) widgetEl.setAttribute('subtitle', options.subtitle);
+      if (options.userKey) widgetEl.setAttribute('user-key', options.userKey);
+      if (options.userToken) widgetEl.setAttribute('user-token', options.userToken);
       document.body.appendChild(widgetEl);
     }
     this._instance = widgetEl;
@@ -44,6 +46,9 @@ window.AiChatWidget = {
   },
   setTheme(theme) {
     this._instance?.setTheme(theme);
+  },
+  setUserContext(ctx) {
+    this._instance?.setUserContext(ctx);
   },
   sendMessage(text, agentId) {
     this._instance?.sendMessage(text, agentId);
@@ -63,7 +68,9 @@ function autoBootstrap() {
     theme: BOOTSTRAP_SCRIPT?.dataset?.theme || 'dark',
     lockAgent: BOOTSTRAP_SCRIPT?.dataset?.lockAgent === 'true',
     title: BOOTSTRAP_SCRIPT?.dataset?.title || '',
-    subtitle: BOOTSTRAP_SCRIPT?.dataset?.subtitle || ''
+    subtitle: BOOTSTRAP_SCRIPT?.dataset?.subtitle || '',
+    userKey: BOOTSTRAP_SCRIPT?.dataset?.userKey || '',
+    userToken: BOOTSTRAP_SCRIPT?.dataset?.userToken || ''
   });
 }
 

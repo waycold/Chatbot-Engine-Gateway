@@ -394,3 +394,145 @@ class TestOwnerCookieFlags:
             "secure": True,
             "samesite": "none",
         }
+
+
+# ==============================================================================
+# Per-Account Session Isolation (Analytics & E-Commerce)
+# ==============================================================================
+
+class TestPerAccountSessionIsolation:
+    """Verifies that two accounts reusing the same session_id NEVER share history."""
+
+    def test_scope_session_id_separates_users_and_blocks_anonymous_prefix_spoof(self) -> None:
+        from app.services.memory import scope_session_id
+
+        assert scope_session_id("sess_shared", user_id=10) == "u:10:sess_shared"
+        assert scope_session_id("sess_shared", user_id=20) == "u:20:sess_shared"
+        assert scope_session_id("sess_shared", user_id=None) == "sess_shared"
+        # An anonymous caller passing a raw "u:10:..." session_id must NEVER collide
+        # with authenticated user 10's scoped key.
+        spoofed = scope_session_id("u:10:sess_shared", user_id=None)
+        assert spoofed != scope_session_id("sess_shared", user_id=10)
+        assert spoofed.startswith("anon:")
+
+    def test_two_authenticated_ecommerce_accounts_with_same_session_id_have_isolated_history(
+        self,
+        sync_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Account A and Account B sending the exact same session_id to /chat must
+        get independent Redis/memory history and isolated /history/{session_id} access."""
+        from app.services.django_api import get_django_api_service
+
+        django = get_django_api_service()
+
+        async def _fake_validate_token(token: str) -> dict[str, Any]:
+            if token == "token-user-a":
+                return {"valid": True, "user_id": 101, "username": "alice", "is_staff": False, "is_superuser": False, "error": None}
+            if token == "token-user-b":
+                return {"valid": True, "user_id": 202, "username": "bob", "is_staff": False, "is_superuser": False, "error": None}
+            return {"valid": False, "user_id": None, "username": None, "is_staff": False, "is_superuser": False, "error": "invalid"}
+
+        monkeypatch.setattr(django, "validate_user_token", _fake_validate_token)
+
+        seen_histories: list[list[str]] = []
+
+        class _RecordingDispatcher:
+            async def dispatch(self, req: Any) -> ChatResponse:
+                from app.services.memory import get_memory_service, get_session_user_id, scope_session_id
+
+                mem = get_memory_service()
+                scoped = scope_session_id(req.session_id, get_session_user_id())
+                prev = await mem.get_history(scoped, limit=20)
+                seen_histories.append([m["content"] for m in prev])
+                await mem.add_message(scoped, role="user", content=req.message, agent_id=req.agent_id)
+                await mem.add_message(scoped, role="model", content=f"reply:{req.message}", agent_id=req.agent_id)
+                return ChatResponse(agent_id=req.agent_id, session_id=req.session_id, message=f"reply:{req.message}", metadata={})
+
+        monkeypatch.setattr(chat_module, "get_agent_dispatcher", lambda: _RecordingDispatcher())
+
+        shared_sid = "sess_shared_browser_1"
+
+        # 1. Alice sends a message -> receives Alice's ownership cookie
+        r_a1 = sync_client.post(
+            CHAT_URL,
+            json={"agent_id": "ecommerce", "session_id": shared_sid, "message": "Alice secret cart", "user_token": "token-user-a"},
+        )
+        assert r_a1.status_code == 200
+        assert seen_histories[-1] == []
+        alice_cookie = r_a1.cookies.get(OWNER_COOKIE_NAME)
+        assert alice_cookie
+
+        # 2. Bob logs in on the SAME browser (same session_id) -> sees EMPTY history, NOT Alice's
+        r_b1 = sync_client.post(
+            CHAT_URL,
+            json={"agent_id": "ecommerce", "session_id": shared_sid, "message": "Bob headphones", "user_token": "token-user-b"},
+        )
+        assert r_b1.status_code == 200
+        assert seen_histories[-1] == []
+        bob_cookie = r_b1.cookies.get(OWNER_COOKIE_NAME)
+        assert bob_cookie and bob_cookie != alice_cookie
+
+        # 3. Bob's history endpoint with Bob's Bearer token returns ONLY Bob's messages
+        h_b = sync_client.get(
+            history_url(shared_sid),
+            headers={"Authorization": "Bearer token-user-b"},
+        )
+        assert h_b.status_code == 200
+        bob_contents = [m["content"] for m in h_b.json()["messages"]]
+        assert "Bob headphones" in bob_contents
+        assert "Alice secret cart" not in bob_contents
+
+        # 4. Bob presenting Alice's cookie with Bob's Bearer token cannot read or delete Alice's history (404)
+        sync_client.cookies.set(OWNER_COOKIE_NAME, alice_cookie)
+        h_cross = sync_client.get(
+            history_url(shared_sid),
+            headers={"Authorization": "Bearer token-user-b"},
+        )
+        assert h_cross.status_code == 404
+        d_cross = sync_client.delete(
+            history_url(shared_sid),
+            headers={"Authorization": "Bearer token-user-b"},
+        )
+        assert d_cross.status_code == 404
+
+        # 5. Anonymous call with Alice's cookie cannot read Alice's authenticated history (404)
+        h_anon = sync_client.get(history_url(shared_sid))
+        assert h_anon.status_code == 404
+
+        # 6. Alice with Alice's cookie + Alice's Bearer token reads ONLY Alice's history
+        h_a = sync_client.get(
+            history_url(shared_sid),
+            headers={"Authorization": "Bearer token-user-a"},
+        )
+        assert h_a.status_code == 200
+        alice_contents = [m["content"] for m in h_a.json()["messages"]]
+        assert "Alice secret cart" in alice_contents
+        assert "Bob headphones" not in alice_contents
+
+    def test_portfolio_agent_does_not_call_django_token_validation(
+        self,
+        sync_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """PortfolioAgent must stay 100% independent of Django even if a user_token is present."""
+        from app.services.django_api import get_django_api_service
+
+        django = get_django_api_service()
+
+        async def _must_not_be_called(token: str) -> dict[str, Any]:
+            raise AssertionError("Portfolio chat must not validate user_token against Django")
+
+        monkeypatch.setattr(django, "validate_user_token", _must_not_be_called)
+
+        class _StubDispatcher:
+            async def dispatch(self, req: Any) -> ChatResponse:
+                return ChatResponse(agent_id="portfolio", session_id=req.session_id, message="Hi", metadata={})
+
+        monkeypatch.setattr(chat_module, "get_agent_dispatcher", lambda: _StubDispatcher())
+
+        res = sync_client.post(
+            CHAT_URL,
+            json={"agent_id": "portfolio", "session_id": "sess_port_1", "message": "Hello", "user_token": "some-jwt"},
+        )
+        assert res.status_code == 200

@@ -17,6 +17,8 @@ export class AiChatWidgetElement extends HTMLElement {
     this.isLocked = this.hasAttribute('lock-agent') && this.getAttribute('lock-agent') !== 'false';
     this.customTitle = this.getAttribute('title') || '';
     this.customSubtitle = this.getAttribute('subtitle') || '';
+    this.userKey = this._normalizeUserKey(this.getAttribute('user-key'));
+    this.userToken = (this.getAttribute('user-token') || '').trim();
     this.isOpen = false;
     this.isStreaming = false;
     this._isGatewayConnected = false;
@@ -29,7 +31,7 @@ export class AiChatWidgetElement extends HTMLElement {
   }
 
   static get observedAttributes() {
-    return ['api-url', 'default-agent', 'theme', 'lock-agent', 'title', 'subtitle'];
+    return ['api-url', 'default-agent', 'theme', 'lock-agent', 'title', 'subtitle', 'user-key', 'user-token'];
   }
 
   attributeChangedCallback(name, oldValue, newValue) {
@@ -39,7 +41,11 @@ export class AiChatWidgetElement extends HTMLElement {
       return;
     }
     if (name === 'default-agent' && newValue) {
-      this.activeAgent = normalizeAgentId(newValue);
+      const nextAgent = normalizeAgentId(newValue);
+      if (nextAgent !== this.activeAgent) {
+        this.activeAgent = nextAgent;
+        this._switchSessionScope();
+      }
       if (this.shadowRoot?.querySelector('#header-agent-name')) {
         this._updateAgentDisplay();
       }
@@ -62,6 +68,18 @@ export class AiChatWidgetElement extends HTMLElement {
       if (this.shadowRoot?.querySelector('#header-agent-role')) {
         this._updateAgentDisplay();
       }
+      return;
+    }
+    if (name === 'user-key') {
+      const nextKey = this._normalizeUserKey(newValue);
+      if (nextKey !== this.userKey) {
+        this.userKey = nextKey;
+        this._switchSessionScope();
+      }
+      return;
+    }
+    if (name === 'user-token') {
+      this.userToken = (newValue || '').trim();
     }
   }
 
@@ -114,34 +132,74 @@ export class AiChatWidgetElement extends HTMLElement {
     }
   }
 
-  // --- Session Management (sessionStorage) ---
+  // --- Session Management (sessionStorage, scoped by agent + user-key) ---
+  _normalizeUserKey(raw) {
+    const cleaned = String(raw || '').trim();
+    return cleaned || 'anon';
+  }
+
+  _getSessionScope() {
+    return `${this.activeAgent}:${this.userKey}`;
+  }
+
+  _getSessionIdStorageKey() {
+    return `ai_gateway_session_id:${this._getSessionScope()}`;
+  }
+
+  _getHistoryStorageKey() {
+    return `ai_chat_history_${this._getSessionScope()}_${this.sessionId}`;
+  }
+
   _getOrCreateSessionId() {
-    const STORAGE_KEY = 'ai_gateway_session_id';
-    let id = sessionStorage.getItem(STORAGE_KEY);
+    const storageKey = this._getSessionIdStorageKey();
+    let id = sessionStorage.getItem(storageKey);
     if (!id) {
       id = 'sess_' + Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
-      sessionStorage.setItem(STORAGE_KEY, id);
+      sessionStorage.setItem(storageKey, id);
     }
     return id;
   }
 
+  _switchSessionScope() {
+    this._cancelPendingRender();
+    if (this.abortController) {
+      this.abortController.abort();
+      this.abortController = null;
+    }
+    this.sessionId = this._getOrCreateSessionId();
+    this.messages = [];
+    if (this.shadowRoot?.querySelector('#window-body')) {
+      this._loadSessionMessages();
+    } else {
+      try {
+        const saved = sessionStorage.getItem(this._getHistoryStorageKey());
+        if (saved) this.messages = JSON.parse(saved);
+      } catch {
+        this.messages = [];
+      }
+    }
+    const sessBtn = this.shadowRoot?.querySelector('#footer-sess-btn');
+    if (sessBtn) {
+      sessBtn.textContent = this.sessionId.substring(0, 14) + '...';
+      sessBtn.title = this.sessionId;
+    }
+  }
+
   _loadSessionMessages() {
     try {
-      const key = `ai_chat_history_${this.sessionId}`;
-      const saved = sessionStorage.getItem(key);
-      if (saved) {
-        this.messages = JSON.parse(saved);
-        this._renderMessagesFeed();
-      }
+      const saved = sessionStorage.getItem(this._getHistoryStorageKey());
+      this.messages = saved ? JSON.parse(saved) : [];
+      this._renderMessagesFeed();
     } catch (e) {
+      this.messages = [];
       console.warn('Could not load session history:', e);
+      this._renderMessagesFeed();
     }
   }
 
   _saveSessionMessages() {
     try {
-      const key = `ai_chat_history_${this.sessionId}`;
-      sessionStorage.setItem(key, JSON.stringify(this.messages));
+      sessionStorage.setItem(this._getHistoryStorageKey(), JSON.stringify(this.messages));
     } catch (e) {
       console.warn('Could not save session history:', e);
     }
@@ -736,6 +794,9 @@ export class AiChatWidgetElement extends HTMLElement {
       message: text,
       stream: true
     };
+    if (this.userToken) {
+      payload.user_token = this.userToken;
+    }
 
     try {
       const response = await fetch(`${this.apiUrl}/api/v1/chat/stream`, {
@@ -844,8 +905,20 @@ export class AiChatWidgetElement extends HTMLElement {
     const normalized = normalizeAgentId(agentId);
     if (!AGENTS[normalized]) return;
     if (this.isLocked && normalized !== this.activeAgent) return;
-    this.activeAgent = normalized;
+    if (normalized !== this.activeAgent) {
+      this.activeAgent = normalized;
+      this._switchSessionScope();
+    }
     this._updateAgentDisplay();
+  }
+
+  setUserContext({ userKey, userToken } = {}) {
+    if (userToken !== undefined) {
+      this.setAttribute('user-token', userToken || '');
+    }
+    if (userKey !== undefined) {
+      this.setAttribute('user-key', this._normalizeUserKey(userKey));
+    }
   }
 
   setTheme(theme) {
@@ -857,7 +930,7 @@ export class AiChatWidgetElement extends HTMLElement {
   clearSession() {
     this._cancelPendingRender();
     this.sessionId = 'sess_' + Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
-    sessionStorage.setItem('ai_gateway_session_id', this.sessionId);
+    sessionStorage.setItem(this._getSessionIdStorageKey(), this.sessionId);
     this.messages = [];
     this._saveSessionMessages();
     this._renderMessagesFeed();

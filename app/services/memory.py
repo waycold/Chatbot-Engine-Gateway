@@ -1,4 +1,5 @@
 """Redis memory management service for agent sessions and conversational context."""
+import contextvars
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -25,6 +26,41 @@ logger = logging.getLogger("ai_gateway.memory")
 # safety net for a total outage, not a hot-path tuning knob, so it is deliberately
 # generous (each entry is a small dict: a short message list plus one hash string).
 FALLBACK_STORE_MAX_SESSIONS = 1000
+
+# Request-scoped verified user_id channel (server-side only, never read from the
+# client payload). Set by the chat router after validating `user_token` against
+# Django so `BaseAgent` reads/writes memory under an account-isolated key without
+# changing the client-visible `session_id`.
+_session_user_id_var: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
+    "session_user_id",
+    default=None,
+)
+
+
+def set_session_user_id(user_id: Optional[int]) -> None:
+    """Publishes the verified user_id for the current request scope."""
+    _session_user_id_var.set(user_id)
+
+
+def get_session_user_id() -> Optional[int]:
+    """Reads the verified user_id for the current request scope (None if anonymous)."""
+    return _session_user_id_var.get()
+
+
+def scope_session_id(session_id: str, user_id: Optional[int] = None) -> str:
+    """Namespaces a client session_id by verified Django `user_id` to isolate accounts.
+
+    - Authenticated callers (`user_id` is an int): `u:<user_id>:<session_id>`.
+    - Anonymous callers (`user_id` is None): returns `session_id` unchanged unless it
+      starts with a reserved namespace prefix (`u:` / `anon:`), in which case it is
+      prefixed with `anon:` so an anonymous caller can never spoof or collide with an
+      authenticated account's storage key.
+    """
+    if user_id is not None:
+        return f"u:{int(user_id)}:{session_id}"
+    if session_id.startswith(("u:", "anon:")):
+        return f"anon:{session_id}"
+    return session_id
 
 
 class InMemoryFallbackStore:
