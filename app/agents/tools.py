@@ -14,11 +14,90 @@ logger = logging.getLogger("ai_gateway.agents.tools")
 # agree on exactly which tool is the privileged one.
 SQL_SANDBOX_TOOL_NAME = "execute_raw_sql_sandbox"
 
+# Strict allowlist of safe, non-user-authored fields preserved when
+# `get_customer_reviews_summary` runs with `include_raw_text=False`. Using an allowlist
+# (never a denylist) ensures any new free-text field added by Django cannot slip past
+# the SQL taint-guard.
+_SAFE_REVIEW_SCALAR_KEYS: frozenset[str] = frozenset({
+    "status",
+    "product_id",
+    "sentiment",
+    "total_reviews",
+    "average_rating",
+    "source",
+    "error",
+})
+_SAFE_REVIEW_NUMERIC_MAP_KEYS: frozenset[str] = frozenset({
+    "rating_distribution",
+    "sentiment_summary",
+})
+
+# Lookup-only catalog fields projected by `lookup_catalog_product` for AnalyticsAgent.
+# Deliberately omits free-text `description` to prevent catalog IPI payloads from
+# entering a SQL-capable analytics turn.
+_SAFE_ANALYTICS_CATALOG_FIELDS: tuple[str, ...] = (
+    "id",
+    "title",
+    "slug",
+    "price",
+    "stock",
+    "brand",
+    "category",
+    "in_stock",
+    "currency",
+)
+
+
+def _coerce_bool(value: Any, default: bool = False) -> bool:
+    """Safely parses model-supplied booleans (treating string 'false'/'0' as False)."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes"}:
+            return True
+        if lowered in {"false", "0", "no", ""}:
+            return False
+    return bool(value)
+
+
+def _coerce_optional_limit(raw: Any, *, default: Optional[int] = None, max_value: int = 50) -> Optional[int]:
+    """Safely coerces an optional tool `limit` arg without crashing on None or empty string."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    return max(1, min(int(raw), max_value))
+
+
+def _sanitize_numeric_review_summary(raw: dict[str, Any]) -> dict[str, Any]:
+    """Projects a reviews summary payload onto strictly allowlisted numeric/metadata fields."""
+    sanitized: dict[str, Any] = {}
+    for key in _SAFE_REVIEW_SCALAR_KEYS:
+        if key in raw:
+            val = raw[key]
+            if val is None or isinstance(val, (str, int, float, bool)):
+                sanitized[key] = val
+    for key in _SAFE_REVIEW_NUMERIC_MAP_KEYS:
+        val = raw.get(key)
+        if isinstance(val, dict):
+            sanitized[key] = {
+                k: v
+                for k, v in val.items()
+                if isinstance(k, str) and (v is None or isinstance(v, (int, float, bool)))
+            }
+    sanitized["raw_text_included"] = False
+    return sanitized
+
 # Schema definitions for Google GenAI function declarations
 ANALYTICS_TOOL_DECLARATIONS = [
     {
         "name": "query_sales_analytics",
-        "description": "Queries aggregated sales metrics, total revenue, costs, gross profit, and margin % grouped by dimension.",
+        "description": (
+            "Queries aggregated sales metrics, total revenue, units sold, costs, gross profit, "
+            "and margin % grouped by dimension (including per-product best-seller rankings via "
+            "dimension='product' and optional sort_by/limit)."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -30,16 +109,33 @@ ANALYTICS_TOOL_DECLARATIONS = [
                     "type": "STRING",
                     "description": "End date in YYYY-MM-DD format (optional)",
                 },
-                # TODO(hallazgo-D, diagnostico-plan-agentes-multi-agente.md): this enum has no
-                # "product" option, so no combination of tool calls can literally answer a
-                # "top N best-selling products" query (by units/revenue). Out of scope for this
-                # round -- do NOT add "product" here without confirming the Django backend
-                # endpoint actually supports a per-product breakdown. See the escalation ticket
-                # in the Subagente 3 report for the two options under evaluation.
                 "dimension": {
                     "type": "STRING",
-                    "description": "Grouping dimension: 'category', 'brand', 'supplier', 'payment_method', 'country', 'day', 'week', 'month', 'quarter'",
-                    "enum": ["category", "brand", "supplier", "payment_method", "country", "day", "week", "month", "quarter"],
+                    "description": (
+                        "Grouping dimension: 'product', 'category', 'brand', 'supplier', "
+                        "'payment_method', 'country', 'day', 'week', 'month', 'quarter'"
+                    ),
+                    "enum": [
+                        "product",
+                        "category",
+                        "brand",
+                        "supplier",
+                        "payment_method",
+                        "country",
+                        "day",
+                        "week",
+                        "month",
+                        "quarter",
+                    ],
+                },
+                "sort_by": {
+                    "type": "STRING",
+                    "description": "Optional ranking metric (especially for dimension='product'): 'revenue', 'units', 'orders', 'profit'",
+                    "enum": ["revenue", "units", "orders", "profit"],
+                },
+                "limit": {
+                    "type": "INTEGER",
+                    "description": "Optional maximum rows to return (max 50)",
                 },
             },
         },
@@ -62,14 +158,13 @@ ANALYTICS_TOOL_DECLARATIONS = [
             },
         },
     },
-    # TODO(hallazgo-D, diagnostico-plan-agentes-multi-agente.md): this tool ranks by gross
-    # margin % only -- it has no `sort_by` to rank by units sold or revenue, so it cannot
-    # answer a literal "best sellers by units/revenue" question either. Out of scope for
-    # this round -- do NOT add a `sort_by` param here without backend coordination. See
-    # the escalation ticket in the Subagente 3 report for the two options under evaluation.
     {
         "name": "get_product_profitability",
-        "description": "Calculates and queries profitability ranking and gross margin % (((Sales - Costs)/Sales)*100) by product or category. Accepts date filters to narrow down analysis to a specific period (month, quarter, year).",
+        "description": (
+            "Calculates and queries profitability ranking and gross margin % (((Sales - Costs)/Sales)*100) "
+            "by product, category, brand, or supplier. Supports date filters, sort_by ('margin', 'revenue', "
+            "'profit', 'units'), and order_by (e.g. 'margin_asc' for lowest margin or 'units_desc' for top sellers)."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -80,7 +175,7 @@ ANALYTICS_TOOL_DECLARATIONS = [
                 },
                 "limit": {
                     "type": "INTEGER",
-                    "description": "Maximum items in ranking",
+                    "description": "Maximum items in ranking (use limit=50 when inspecting all categories)",
                 },
                 "date_from": {
                     "type": "STRING",
@@ -89,6 +184,28 @@ ANALYTICS_TOOL_DECLARATIONS = [
                 "date_to": {
                     "type": "STRING",
                     "description": "End date in YYYY-MM-DD format (optional). Use when user asks for a specific period.",
+                },
+                "sort_by": {
+                    "type": "STRING",
+                    "description": "Optional shorthand metric to rank by: 'margin', 'revenue', 'profit', 'units'",
+                    "enum": ["margin", "revenue", "profit", "units"],
+                },
+                "order_by": {
+                    "type": "STRING",
+                    "description": (
+                        "Optional explicit sort direction: 'margin_desc', 'margin_asc', 'revenue_desc', "
+                        "'revenue_asc', 'profit_desc', 'profit_asc', 'units_desc', 'units_asc'"
+                    ),
+                    "enum": [
+                        "margin_desc",
+                        "margin_asc",
+                        "revenue_desc",
+                        "revenue_asc",
+                        "profit_desc",
+                        "profit_asc",
+                        "units_desc",
+                        "units_asc",
+                    ],
                 },
             },
         },
@@ -109,18 +226,30 @@ ANALYTICS_TOOL_DECLARATIONS = [
     },
     {
         "name": "get_customer_reviews_summary",
-        "description": "Retrieves customer reviews summary, average rating (1-5 stars), satisfaction distribution, and critical feedback.",
+        "description": (
+            "Retrieves customer reviews summary, average rating (1-5 stars), and satisfaction distribution. "
+            "By default (`include_raw_text=false`) returns only safe numeric aggregations without user-authored "
+            "review text so `execute_raw_sql_sandbox` remains available in the same turn. Set `include_raw_text=true` "
+            "only when the user explicitly requests review highlights, quotes, or critical alert text."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "product_id": {
                     "type": "STRING",
-                    "description": "Product ID to filter reviews (optional, default 'all')",
+                    "description": "Product ID to filter reviews (optional, default 'all'). Resolve names via lookup_catalog_product first.",
                 },
                 "sentiment": {
                     "type": "STRING",
                     "description": "Sentiment filter: 'all', 'positive', 'critical', 'negative'",
                     "enum": ["all", "positive", "critical", "negative"],
+                },
+                "include_raw_text": {
+                    "type": "BOOLEAN",
+                    "description": (
+                        "Default false (numeric rating & sentiment aggregations only; keeps SQL sandbox enabled). "
+                        "Set true only when user asks for verbatim highlights, quotes, or critical alert text."
+                    ),
                 },
             },
         },
@@ -139,18 +268,49 @@ ANALYTICS_TOOL_DECLARATIONS = [
             },
         },
     },
+    {
+        "name": "lookup_catalog_product",
+        "description": (
+            "Looks up products in the catalog by name/keyword or category to resolve numeric "
+            "product IDs (`id`), slugs, current prices, brands, and stock levels before querying "
+            "product-specific reviews or analytics."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {
+                    "type": "STRING",
+                    "description": "Product name, keyword, or partial title to search for (optional).",
+                },
+                "category": {
+                    "type": "STRING",
+                    "description": "Optional category name filter.",
+                },
+                "limit": {
+                    "type": "INTEGER",
+                    "description": "Maximum number of products to return (default 10, max 25).",
+                },
+            },
+        },
+    },
     # NOTE: the old `semantic_catalog_search` declaration used to live here. It moved to
     # CATALOG_RAG_TOOL_DECLARATIONS below, where it gained pgvector semantics and hard
     # metadata filters: catalog retrieval is an e-commerce concern, not an analytics one.
     {
         "name": "execute_raw_sql_sandbox",
-        "description": "Safely executes a read-only (SELECT) SQL query in the analytics database with a 50-row limit.",
+        "description": (
+            "Safely executes a single read-only PostgreSQL SELECT (or WITH CTE) query in the analytics "
+            "database with a 50-row limit. MUST use the real `product_*` tables from the database schema "
+            "in system instructions (e.g. product_order, product_orderitem, product_item, product_category, "
+            "product_brand, product_supplier, product_comments, product_profile) — never guess generic "
+            "names like `sales` or `products`. No SQL comments (`--`, `/*`) and no internal semicolons."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "sql_query": {
                     "type": "STRING",
-                    "description": "SQL query (SELECT statements only)",
+                    "description": "Read-only PostgreSQL query (single SELECT or WITH CTE, LIMIT <= 50, using real `product_*` tables)",
                 },
                 "max_rows": {
                     "type": "INTEGER",
@@ -349,6 +509,7 @@ TOOL_PROGRESS_LABELS: dict[str, str] = {
     "get_funnel_and_cart_metrics": "Analyzing conversion funnel...",
     "get_customer_reviews_summary": "Summarizing customer reviews...",
     "get_customer_segmentation": "Segmenting customers (RFM)...",
+    "lookup_catalog_product": "Looking up catalog products...",
     SQL_SANDBOX_TOOL_NAME: "Executing read-only SQL query...",
     "semantic_catalog_search": "Searching catalog...",
     "check_stock_and_price": "Verifying stock and price...",
@@ -434,26 +595,31 @@ async def execute_tool(
 
     try:
         if tool_name == "query_sales_analytics":
+            parsed_limit = _coerce_optional_limit(tool_args.get("limit"), default=None, max_value=50)
             return await django_service.query_sales_analytics(
                 date_from=tool_args.get("date_from"),
                 date_to=tool_args.get("date_to"),
                 dimension=tool_args.get("dimension", "category"),
+                sort_by=tool_args.get("sort_by"),
+                limit=parsed_limit,
                 user_token=user_token,
             )
 
         elif tool_name == "get_inventory_health":
             return await django_service.get_inventory_health(
                 status_filter=tool_args.get("status_filter", "all"),
-                limit=int(tool_args.get("limit", 10)),
+                limit=_coerce_optional_limit(tool_args.get("limit"), default=10, max_value=50) or 10,
                 user_token=user_token,
             )
 
         elif tool_name == "get_product_profitability":
             return await django_service.get_product_profitability(
                 group_by=tool_args.get("group_by", "product"),
-                limit=int(tool_args.get("limit", 10)),
+                limit=_coerce_optional_limit(tool_args.get("limit"), default=10, max_value=50) or 10,
                 date_from=tool_args.get("date_from"),
                 date_to=tool_args.get("date_to"),
+                sort_by=tool_args.get("sort_by"),
+                order_by=tool_args.get("order_by"),
                 user_token=user_token,
             )
 
@@ -464,11 +630,17 @@ async def execute_tool(
             )
 
         elif tool_name == "get_customer_reviews_summary":
-            return await django_service.get_customer_reviews_summary(
+            include_raw_text = _coerce_bool(tool_args.get("include_raw_text"), default=False)
+            raw = await django_service.get_customer_reviews_summary(
                 product_id=tool_args.get("product_id"),
                 sentiment=tool_args.get("sentiment", "all"),
                 user_token=user_token,
             )
+            if isinstance(raw, dict):
+                if not include_raw_text:
+                    return _sanitize_numeric_review_summary(raw)
+                return {**raw, "raw_text_included": True}
+            return raw
 
         elif tool_name == "get_product_reviews":
             raw = await django_service.get_customer_reviews_summary(
@@ -485,6 +657,31 @@ async def execute_tool(
                 segment=tool_args.get("segment", "all"),
                 user_token=user_token,
             )
+
+        elif tool_name == "lookup_catalog_product":
+            limit = _coerce_optional_limit(tool_args.get("limit"), default=10, max_value=25) or 10
+            raw_query = tool_args.get("query")
+            query = str(raw_query).strip() if raw_query is not None and str(raw_query).strip() else None
+            raw_category = tool_args.get("category")
+            category = str(raw_category).strip() if raw_category is not None and str(raw_category).strip() else None
+            try:
+                items = await django_service.search_catalog(
+                    query=query,
+                    category=category,
+                    limit=limit,
+                )
+            except DjangoCatalogError as exc:
+                return {"status": "error", "error": str(exc), "items": []}
+            projected = [
+                {field: item[field] for field in _SAFE_ANALYTICS_CATALOG_FIELDS if field in item}
+                for item in items[:limit]
+                if isinstance(item, dict)
+            ]
+            return {
+                "status": "success",
+                "count": len(projected),
+                "items": projected,
+            }
 
         elif tool_name == "semantic_catalog_search":
             # Never raises: degrades to the legacy lexical engine and tags the payload.

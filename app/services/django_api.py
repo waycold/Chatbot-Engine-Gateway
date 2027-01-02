@@ -508,6 +508,19 @@ class DjangoAPIService:
             self._client = httpx.AsyncClient(base_url=self.base_url, headers=self._headers, timeout=self.timeout)
         return self._client
 
+    @staticmethod
+    def _format_and_log_http_error(endpoint: str, response: httpx.Response, max_chars: int = 300) -> str:
+        """Logs a sanitized, truncated snippet of a non-200 Django response and formats the error."""
+        raw_body = (response.text or "").strip().replace("\r", " ").replace("\n", " ")
+        snippet = raw_body[:max_chars] + ("..." if len(raw_body) > max_chars else "")
+        logger.warning(
+            "Django endpoint %s returned HTTP %s: %s",
+            endpoint,
+            response.status_code,
+            snippet or "<empty body>",
+        )
+        return f"HTTP {response.status_code}: {snippet}" if snippet else f"HTTP {response.status_code}"
+
     # ==============================================================================
     # Store Policies Endpoint (External Context for EcommerceAgent)
     # ==============================================================================
@@ -725,6 +738,8 @@ class DjangoAPIService:
         date_from: Optional[str] = None,
         date_to: Optional[str] = None,
         dimension: str = "category",
+        sort_by: Optional[str] = None,
+        limit: Optional[int] = None,
         user_token: Optional[str] = None,
     ) -> dict[str, Any]:
         """Queries dynamic sales aggregations, revenue, units, and gross margins from Django.
@@ -732,10 +747,17 @@ class DjangoAPIService:
         Endpoint: GET /api/v1/internal/analytics/query/
         """
         params: dict[str, Any] = {"dimension": dimension}
+        if dimension == "product":
+            # Django hallazgo-D contract accepts `group_by=product` alongside `dimension`.
+            params["group_by"] = "product"
         if date_from:
             params["date_from"] = date_from
         if date_to:
             params["date_to"] = date_to
+        if sort_by:
+            params["sort_by"] = sort_by
+        if limit is not None:
+            params["limit"] = max(1, min(int(limit), 50))
 
         headers: dict[str, str] = {}
         if user_token:
@@ -747,7 +769,7 @@ class DjangoAPIService:
             response = await client.get("/api/v1/internal/analytics/query/", params=params, headers=headers)
             if response.status_code == 200:
                 return response.json()
-            last_error = f"HTTP {response.status_code}: {response.text}"
+            last_error = self._format_and_log_http_error("/api/v1/internal/analytics/query/", response)
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/analytics/query/: %s", exc)
@@ -806,7 +828,7 @@ class DjangoAPIService:
             response = await client.get("/api/v1/internal/inventory/health/", params=params, headers=headers)
             if response.status_code == 200:
                 return response.json()
-            last_error = f"HTTP {response.status_code}: {response.text}"
+            last_error = self._format_and_log_http_error("/api/v1/internal/inventory/health/", response)
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/inventory/health/: %s", exc)
@@ -868,6 +890,8 @@ class DjangoAPIService:
         limit: int = 10,
         date_from: Optional[str] = None,
         date_to: Optional[str] = None,
+        sort_by: Optional[str] = None,
+        order_by: Optional[str] = None,
         user_token: Optional[str] = None,
     ) -> dict[str, Any]:
         """Queries profitability and gross margins aggregated by product, category, brand or supplier.
@@ -879,6 +903,10 @@ class DjangoAPIService:
             params["date_from"] = date_from
         if date_to:
             params["date_to"] = date_to
+        if sort_by:
+            params["sort_by"] = sort_by
+        if order_by:
+            params["order_by"] = order_by
         headers: dict[str, str] = {}
         if user_token:
             headers["Authorization"] = f"Bearer {user_token}"
@@ -889,7 +917,7 @@ class DjangoAPIService:
             response = await client.get("/api/v1/internal/analytics/margins/", params=params, headers=headers)
             if response.status_code == 200:
                 return response.json()
-            last_error = f"HTTP {response.status_code}: {response.text}"
+            last_error = self._format_and_log_http_error("/api/v1/internal/analytics/margins/", response)
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/analytics/margins/: %s", exc)
@@ -937,7 +965,7 @@ class DjangoAPIService:
             response = await client.get("/api/v1/internal/analytics/funnel/", params=params, headers=headers)
             if response.status_code == 200:
                 return response.json()
-            last_error = f"HTTP {response.status_code}: {response.text}"
+            last_error = self._format_and_log_http_error("/api/v1/internal/analytics/funnel/", response)
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/analytics/funnel/: %s", exc)
@@ -1000,7 +1028,7 @@ class DjangoAPIService:
             response = await client.get("/api/v1/internal/catalog/reviews-summary/", params=params, headers=headers)
             if response.status_code == 200:
                 return response.json()
-            last_error = f"HTTP {response.status_code}: {response.text}"
+            last_error = self._format_and_log_http_error("/api/v1/internal/catalog/reviews-summary/", response)
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/catalog/reviews-summary/: %s", exc)
@@ -1054,7 +1082,7 @@ class DjangoAPIService:
             response = await client.get("/api/v1/internal/customers/insights/", params=params, headers=headers)
             if response.status_code == 200:
                 return response.json()
-            last_error = f"HTTP {response.status_code}: {response.text}"
+            last_error = self._format_and_log_http_error("/api/v1/internal/customers/insights/", response)
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/customers/insights/: %s", exc)
@@ -1228,7 +1256,7 @@ class DjangoAPIService:
             response = await client.post("/api/v1/internal/query/raw-read/", json=payload, headers=headers)
             if response.status_code == 200:
                 return response.json()
-            last_error = f"HTTP {response.status_code}: {response.text}"
+            last_error = self._format_and_log_http_error("/api/v1/internal/query/raw-read/", response)
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to call /api/v1/internal/query/raw-read/: %s", exc)
@@ -1971,7 +1999,7 @@ class DjangoAPIService:
             response = await client.get("/api/v1/internal/analytics/metrics/", params=params, headers=headers)
             if response.status_code == 200:
                 return response.json()
-            last_error = f"HTTP {response.status_code}: {response.text}"
+            last_error = self._format_and_log_http_error("/api/v1/internal/analytics/metrics/", response)
         except Exception as exc:
             last_error = str(exc)
             logger.warning("Failed to query analytics from Django: %s. Using mock metrics.", exc)

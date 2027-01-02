@@ -170,6 +170,10 @@ class LLMClientService:
             config_kwargs: dict[str, Any] = {
                 "temperature": temperature,
             }
+            if hasattr(types, "AutomaticFunctionCallingConfig"):
+                config_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
+                    disable=True,
+                )
             if thinking_budget is not None and thinking_budget > 0:
                 if hasattr(types, "ThinkingConfig"):
                     config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=thinking_budget)
@@ -181,8 +185,10 @@ class LLMClientService:
                 config_kwargs["max_output_tokens"] = max_output_tokens
             if tools:
                 config_kwargs["tools"] = tools
-            if tool_config:
-                config_kwargs["tool_config"] = tool_config
+                # Gemini Developer API rejects tool_config with 400 INVALID_ARGUMENT when
+                # `tools` (function_declarations) is omitted.
+                if tool_config:
+                    config_kwargs["tool_config"] = tool_config
             return types.GenerateContentConfig(**config_kwargs)
 
         cfg: dict[str, Any] = {"temperature": temperature}
@@ -198,6 +204,7 @@ class LLMClientService:
         temperature: float = 0.7,
         max_output_tokens: Optional[int] = None,
         tools: Optional[list[Any]] = None,
+        tool_config: Optional[Any] = None,
     ) -> str:
         """Asynchronously generates standard text completion with model fallback and Exponential Backoff."""
         client = self._get_active_client()
@@ -216,6 +223,7 @@ class LLMClientService:
             temperature=temperature,
             max_output_tokens=max_output_tokens,
             tools=tools,
+            tool_config=tool_config,
         )
 
         last_exception: Optional[Exception] = None
@@ -285,6 +293,7 @@ class LLMClientService:
         model: Optional[str] = None,
         temperature: float = 0.7,
         tools: Optional[list[Any]] = None,
+        tool_config: Optional[Any] = None,
         max_output_tokens: Optional[int] = None,
     ) -> Optional[Any]:
         """Returns the raw provider response object (or None if unavailable), for tool-call inspection.
@@ -316,6 +325,7 @@ class LLMClientService:
             temperature=temperature,
             max_output_tokens=max_output_tokens,
             tools=tools,
+            tool_config=tool_config,
         )
 
         last_exception: Optional[Exception] = None
@@ -629,6 +639,7 @@ class LLMClientService:
         temperature: float = 0.7,
         max_output_tokens: Optional[int] = None,
         tools: Optional[list[Any]] = None,
+        tool_config: Optional[Any] = None,
     ) -> AsyncGenerator[str, None]:
         """Asynchronously streams response token chunks with model fallback and Exponential Backoff."""
         client = self._get_active_client()
@@ -649,6 +660,7 @@ class LLMClientService:
             temperature=temperature,
             max_output_tokens=max_output_tokens,
             tools=tools,
+            tool_config=tool_config,
         )
 
         last_exception: Optional[Exception] = None
